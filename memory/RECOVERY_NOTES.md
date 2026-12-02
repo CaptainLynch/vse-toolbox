@@ -1,5 +1,13 @@
 # Recovery Notes
 
+## 2026-12-02 — IDC AI Pro r7 真实生产表单链路审计根因与测试陷阱
+
+- **桌面端长周期结论表名为单数**：`plugins/sign_daily/service.py:82` 建表名为 `p_sign_daily_long_cycle_conclusion`（单数）；`r6` 时 `db_read.py` / `aipro.py` 误写为复数 `p_sign_daily_long_cycle_conclusions`，导致显式传 `--data-root` 读真实 VSE 库时静默查空。`r7` 已改为单数表名并严格校验 `include` 仅接受整数 `0`/`1`（非法值 fail-closed 返回 `20 / db_unavailable`），而人工确认 JSON 文件的 `kind` 契约仍保留复数 `"sign_daily_long_cycle_conclusions"`。
+- **过度脱敏误伤真实业务单号/零件号/日期目录**：旧 `contract.display()` 的纯数字/长串正则会把真实 10–12 位日期型流水单号（如 `202612010001`）、零件号与 `--out-dir daily-20261202-01` 误改写成 `[REDACTED]`；`r7` 保持 `display()` 严格红线不变，仅为单号/零件/路径新增字段级 `serial_identifier` / `part_label` / `output_segment_safe`（日期目录须通过真实日历校验）。
+- **`inspect` 跨项目去重与 32 KiB / 100 项静默截断陷阱**：`r6` 的 `_sign_inspect` 先按流水单号全局合并再统计项目数，与 `show` 先按项目筛选结果不一致；且候选超过 100 项或 JSON 超 32 KiB 会被外层截断/直接失败。`r7` 改为先按项目分桶去重、`reviewItems` 禁止静默截断，并用 `--review-offset` + `--review-digest` 显式精确按字节装页。
+- **Node ESM `spawnSync` 单测拦截陷阱**：在 Node ESM preload 中替换 `child_process.spawnSync` 必须调用 `import { syncBuiltinESMExports } from 'node:module'; syncBuiltinESMExports();`，否则静态 `import { spawnSync } from 'node:child_process'` 绑定到的仍是未替换的原函数。
+- **开发机系统 Python 跑解包 `run_prod_smoke.ps1` 的 Pillow 路径**：`vse_runtime.mjs` 以 `python -I` 隔离启动，若开发机 Pillow 装在 `%APPDATA%\Python\Python312\site-packages`（user-site）而非标准库 `Lib\site-packages`，冒烟验收时需设置 `IDC_AI_EXTRA_SITE_PACKAGES` 指向 Pillow 所在 `site-packages` 目录，否则 `C1-2a` 仅出 6 件不含高清 PNG（公司终端 IDC AI Pro 受管 Python 自带站点包不受影响）。
+
 ## 2026-12-02 — IDC AI Pro 内嵌包（r4 → r6）与 iBOM 离线 Phase 2 真机踩坑与已验证根因
 
 - **IDC AI Pro「保存技能」不会覆盖同名旧技能**：安装新版时会新建随机 ID 目录（如 `skill-<uuid>`）并重写 `SKILL.md` 的展示元数据，其余 57 个内核/脚本文件逐字节一致。升级前必须先完整备份并手动删除旧技能目录，否则「我的技能」出现两条同名技能导致路由不可控。

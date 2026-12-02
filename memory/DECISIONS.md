@@ -5,6 +5,18 @@ delete. Per-plan rulings stay in their SDD ledger (`.superpowers/sdd/…`, local
 and get promoted here once they prove durable. Newest first. Keep entries
 short: decision, why, cost if violated, source pointer.
 
+## 2026-12-02 — IDC AI Pro r7 真实生产表单直测架构裁决（Astra 4-Wave 定案）
+
+- **决定 A（离线 EML 边界保持不变）**：离线单文件模式下 `--eml` 继续 fail-closed 返回 `13 / manual_eml_unavailable`，不在 `r7` 开放离线发信稿。
+- **决定 B（Windows 重解析点继续拒绝）**：`r7` 保持拒绝符号链接/重解析点（含 OneDrive 按需占位目录）；云同步文件须先人工复制到本地普通目录后再传入，指引文档明确告知。
+- **决定 C（全量 Markdown 责任人与 WP `fullOwnerGroups` 兼容演进）**：日报 Markdown 从 `build_full_owner_groups()` 渲染完整确定性待签台账（不再截断前 10 人，2 MiB 硬上限超限整批拒绝）；WorkPackage `sign_report.json` 新增 `fullOwnerGroups`（8 MiB 硬上限），校验器同时兼容 r6（附加非完整提示）与 r7 完整台账，并强制 `baselineRejected` 告警在 MD 指标前与 120 字催办文本中保底呈现。
+- **决定 D（`sign-daily inspect` 摘要绑定显式分页）**：`reviewItems` 划为不可静默截断列表；突破 32 KiB / 100 项时走只读显式参数 `--review-offset` + `--review-digest`（可选返回 `reviewPage`），且 `show --conclusions-file` 施加 `512 KiB` 读取前预算预检并坚持全量 1 对 1 确认覆盖。
+- **决定 E（`r8` 范围冻结）**：离线 `--departments` 筛选、TDC+iBOM 跨源多文件合并、自定义花名册覆盖、云盘重解析点原位读取、离线 EML 统一排入 `r8`，不在 `r7` 混入。
+- **决定 F（双包升级扫描与诚实交付口径）**：`verify_sanitized_bundle()` 升级为覆盖全部 784 行花名册记录、`.xlsx` 内嵌 XML / `samples/` 全量姓名、UTF-16 `.txt` 与 `.md` 指南且报错不回显泄漏值；未在公司真实终端跑完真实生产 iBOM 表单前，交付状态只能标注「双包解压冒烟通过，生产表单待验」。
+- **为什么**：针对真实生产 iBOM 表单深度审计发现桌面端复数表名错配、80 字与 `/[],` 项目名截断、单号/零件号误脱敏、100+ 候选静默截断、Markdown 10 人截断及旧版扫描器仅查前 50 行花名册等真实阻断项，需要一次收敛到位且不破坏 v1/r6 契约兼容性。
+- **违反代价**：真实多段车型名或 10+ 位单号在生产现场直接报错/乱码、大项目漏签长周期复核或丢责任人、或对外脱敏包遗漏第 51–784 行员工姓名。
+- **来源**：ChatGPT Astra `r7` 统一架构设计（2026-12-02）、`474c7f1` 源码提交与 427 passed / 双包 191 文件解包冒烟证据。
+
 ## 2026-12-02 — IDC AI Pro 内嵌离线内核边界、双分发包脱敏门禁与 Phase 2 人工确认闭环
 
 - **决定 1（双分发包物理分离）**：`tools/build_aipro_pkgs.py` 维持默认打**内部授权生产包**（含 784 人 `plugins/sign_daily/seeds/` 花名册与业务规则），同时新增 `--sanitized` 产出**纯脱敏对外联调包**（替换真实花名册与车型/域名示例，并以 fail-closed `verify_sanitized_bundle()` 阻断泄漏）。**内部生产包禁止外发给未授权产品侧/外部团队**。
