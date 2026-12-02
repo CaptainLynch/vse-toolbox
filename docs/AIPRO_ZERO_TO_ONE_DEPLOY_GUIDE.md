@@ -1,9 +1,10 @@
-# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r7 真实表单直测版）
+# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r8 双源与离线手操）
 
-> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（`r7` 在 `r6` 基础上补齐 6 项真实生产表单核心修复与 5 项运行时/双包门禁加固：桌面单数结论表 `p_sign_daily_long_cycle_conclusion` 只读复用、256 码点项目全称含 `/,[]`、真实业务单号/10 位零件号/日期目录零误遮蔽、`inspect` 摘要绑定只读分页、全量 MD 待签清单与基线未覆盖显式告警、WorkPackage `fullOwnerGroups` 与 BOM 兼容、核验器路径与对账口径统一及全量脱敏扫描）。
+> r8 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.1.0。支持 TDC 与 iBOM 双源对比、外置配置和离线零额度手操。
 > **数据分级与外发边界（P0 必读）**：
-> - **内部生产部署包（`vse-aipro-deploy-*-r7.zip`）**：`samples/` 仅含 `DEMO` 纯合成演示样本，内核 `vse_core` **零网络、零公司凭据、零 DPAPI、不写本机数据库**；但内核 `seeds/` 内嵌了公司内部 **784 人责任工程师花名册与规则种子**（离线科室归属计算必需），因此**仅限公司内部授权终端安装，严禁直接外发给外部或未授权第三方**。
-> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r7.zip`）**：由 `python tools/build_aipro_pkgs.py --sanitized --deploy-zip ...` 从独立空暂存目录按白名单组装，彻底替换花名册与契约车型示例并经全量花名册/UTF-16/文档/XLSX-XML 泄漏阻断校验，**仅用于跨团队/产品侧 WorkPackage 与宿主联调，不可用于生产科室归属统计**。
+> - **内部生产部署包（`vse-aipro-deploy-*-r8.zip`）**含生产科室归属所需的 784 行内部花名册和规则种子，仅限公司内部授权终端。
+> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r8.zip`）**采用合成花名册与车型示例，供产品侧 WorkPackage 与宿主联调。构建时检查全部花名册记录、样本、工作簿 XML 和 UTF-8、UTF-16、GBK 文本。
+> - 两包的 `samples/` 都是纯合成演示数据。外置配置、项目历史决策、备份和人工确认件须留在各自的本地授权目录。
 
 ---
 
@@ -13,13 +14,14 @@
 | --- | --- |
 | `00_从零开始部署与验收操作指引.md` | 本文档：从清理旧版、全新部署、冷启动验证到 iBOM 连接器前置取证的完整步骤 |
 | `01_完整生产验收规范.md` | 完整分项验收基线说明（C1-1 ～ C1-6 详细判据） |
-| `run_prod_smoke.ps1` | 一键只读冒烟验收脚本（自动校验受管 Node/Python、9 件产物明文性、SHA-256、TEMP 零残留、工作包自检） |
-| `verify_ibom_connector_xlsx.mjs` | **新增**：iBOM 连接器导出 `.xlsx` 只读脱敏核验工具（完整性、表头、来源及去重单数） |
+| `run_prod_smoke.ps1` | 一键冒烟，校验受管运行时、双源、外置配置、8 件手操产物、旧版 9 件产物、临时目录及工作包 |
+| `verify_ibom_connector_xlsx.mjs` | 只读核验 iBOM 或 TDC 明文导出的 47 列表头、去重单数和可选上游对账 |
+| `手操出日报.bat`、`vse_local.mjs` | 部署根目录的交互菜单与本地命令，复用签署日报 Skill 的内核 |
 | `skills/vse-sign-daily/` | Skill 发行包：3D 单签署日报（v0.2.0，可直接安装到 AI-pro） |
 | `skills/vse-project-deliverables/` | Skill 发行包：项目概览、六大交付物与 TIR 简表定位（v0.2.0，可直接安装到 AI-pro） |
 | `workpackages/vse-sign-daily-digest/` | 3 阶段工作包样板（v0.1.0，含 `validate.mjs` + `selftest.mjs`） |
-| `samples/` | 合成 47 列 UTF-16 `.txt`、明文 `.xlsx`（含 TDC 与 iBOM 变体）与阶段② AI 催办口径样本（`DEMO-A`） |
-| `schemas/agent_cli_aipro_v1.schema.json` | 内嵌入口完整 JSON 响应 Schema |
+| `samples/` | 合成 47 列 TXT/XLSX、`demo_sign_report_ibom_realistic_d{1,2}.xlsx`、`demo_sign_report_tdc_realistic_d{1,2}.xlsx` 与 AI 催办示例 |
+| `schemas/agent_cli_aipro_v1.schema.json`、`schemas/agent_cli_aipro_v2.schema.json` | 既有内嵌响应契约与 r8 离线双源、外置配置契约 |
 | `SHA256SUMS.txt` | 包内所有文件的逐字节 SHA-256 校验清单 |
 
 ---
@@ -52,14 +54,14 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 >   powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1 -TestLocalDb
 >   ```
 
-**通过标准**：控制台总结显示 `全部自动检查项通过（0 失败）✓`，且 `daily-demo/` 下 9 件产物全部为明文（`dlpContainer=False`）、`TEMP` 零残留、`vse_toolbox.db` 前后 SHA-256 零变化。
+控制台应显示「必测检查项统计：PASS=19, FAIL=0」。验收报告与产物写入解压目录旁的 `<解压目录名>.prod-smoke-out\run-<id>\`，其父目录需可写。检查 `ws/daily-demo/` 的 9 件产物和 `r8-local-out/` 的 8 件手操产物均为明文，子进程 `TEMP` 为空。选跑 `-TestLocalDb` 时另核对数据库 SHA-256。
 
 ---
 
 ### Step 2：全新安装 2 个 Skill 到 IDC AI Pro 并做冷启动验收
 
 1. **安装两个技能包**：
-   - 将解压目录下的 `skills\vse-sign-daily` 与 `skills\vse-project-deliverables` 两个文件夹完整导入/复制到 IDC AI Pro「我的技能」（安装器仅会更新 `SKILL.md` 展示元数据，其余 57 个内核与脚本文件应逐字节一致）；
+   - 将解压目录下的 `skills\vse-sign-daily` 与 `skills\vse-project-deliverables` 完整导入 IDC AI Pro「我的技能」。使用包内清单核对内核与脚本文件。
    - 刷新或重启 AI-pro 技能列表，确认仅有这 **2 个** v0.2.0 技能，无重复条目。
 2. **冷启动首次调用观察（重要：请勿提前手工预热）**：
    - 装完后立即在 AI-pro 新对话依次执行以下 **4 条验收提示词**，重点观察首次调用表现：
@@ -93,9 +95,9 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 
 输入包含保护容器时，签署日报返回退出码 13 和 `protected_workbook`。使用策略允许直接读取的导出文件继续。
 
-## 三、从 iBOM / TDC 真实生产表单生成日报（Step 5 — 含 r7 分页预检、连续两天基线与完整催办闭环）
+## 三、真实导出与日报签收（Step 5）
 
-r7 内置 iBOM 官方 47 列适配、多行签署冲突阻断、基线同等门禁、256 码点项目全称（支持 `/`、`,`、`[]` 等）、真实业务单号/10 位零件号零误遮蔽、大集合摘要绑定分页预检（`--review-offset` + `--review-digest`）、全量责任人 Markdown 催办清单及基线未覆盖显式告警。将已授权连接器 `downloadArtifact` 落盘到受管本地普通目录的实际相对路径作为输入，保留「序号」表头：
+在公司授权终端分别使用 iBOM 与 TDC 连接器导出同一业务日的 47 列明文文件，获取可选的上游去重总数。保留原始表头，iBOM 的首列为「序号」，TDC 为「实例号」。将 `downloadArtifact` 返回的实际工作区相对路径传给 Skill。下面的单源示例也适用于原有流程。
 
 ```powershell
 $NodeExe = if ($env:IDC_AI_MANAGED_NODE) { $env:IDC_AI_MANAGED_NODE } else { 'D:\IDC AI PRO\resources\bin\node.exe' }
@@ -125,16 +127,31 @@ Set-Location -LiteralPath $AgentWorkspace
 
 也可在 `run_prod_smoke.ps1` 中直接附加 `-TestRealIbomXlsx "<获准本地明文文件路径>"`（可选配 `-RealProject`、`-RealUpstreamTotal`）对真实生产表单做只读冒烟核验（只输出脱敏计数与门禁状态，不落盘业务明细）。
 
+将两份真实导出交给现场冒烟时，同时传入 `-TestRealIbomXlsx <路径> -TestRealTdcXlsx <路径> -BusinessDate <业务日>`。可附 `-RealUpstreamTotal <iBOM去重总数> -RealTdcUpstreamTotal <TDC去重总数>`。TDC 的 `C1-4d` 先核验表头、数字状态码与传入的上游总数，再执行 v2 只读预检。记录仅含脱敏计数与门禁状态。
+
+### 无桌面端零额度手操
+
+1. 双击部署包根的 `手操出日报.bat`，选择「生成日报」。录入 iBOM 和 TDC 的当日明文路径，按提示核对两个来源的完整项目名。若比较两天，提供两份同日基线与更早的基线日期。
+2. 选择独立的本地配置目录与一个新的成品目录，两者均在解压目录之外。可在「维护花名册与长周期规则/词表」中初始化配置，新增、撤销覆盖或恢复。先预览再确认提交，配置、历史决策与备份保存在本地授权目录。历史决定只用于预填，遇到长周期候选仍需逐项确认。
+3. 验收 3 个 SVG、3 个 PNG、`3D单签署进展汇总.md` 和 `remind.txt`。双源报告应披露两种来源与基线进展，使用覆盖时应披露配置来源。
+
+通过 Skill 运行双源时，在预检和出件命令上都加 `--response-schema 2.0 --tdc-input-file <TDC当日相对路径> --tdc-project <TDC完整项目名>`，并保留原 iBOM 参数。对比时同时指定两个基线文件和同一个 `--baseline-date`。指定 `--config-dir <本地配置目录>` 时，Skill 只读加载配置。双源冲突、状态码未映射或人工复核未完成时须先解决对应门禁。
+
+### 两层发布签收
+
+- **分发包签收**要求内部包和脱敏包分别空目录解压，双向核对 `SHA256SUMS.txt`，合成冒烟 19 项全通过。真实表单项可记 `SKIP`。
+- **生产可用签收**要求公司授权终端完成真实 iBOM 与 TDC 只读核验（`C1-4c`、`C1-4d`），再用真实双源和双基线验证报告来源、冲突门禁、人工复核与 8 件明文成品。记录终端和运行时版本及脱敏结果。
+
 ## 四、现场部署验收回填表
 
 | 编号 | 步骤 / 检查项 | 结果（Pass / Skip / Fail） | 备注（含首次冷调用是否 1 次过 / 错误码） |
 | --- | --- | --- | --- |
 | Step 0 | 解压校验 + 清理全部旧版 VSE 重复技能 | | |
-| Step 1 | `run_prod_smoke.ps1`（基础 12 项 + 可选 `-TestLocalDb`） | | |
+| Step 1 | 双包 `run_prod_smoke.ps1` 19 项必测与 SHA-256 | | |
 | Step 2 | 全新安装 2 个 Skill + 冷启动 4 条对话验收 + JSONL 脱敏 | | |
 | Step 3 | WorkPackage 样板宿主联调（如具备上架通道） | | |
 | Step 4 | 可选 `C1-4b` 受保护输入阻断 | | |
-| Step 5 | iBOM 连接器二进制落盘 + `verify_ibom_connector_xlsx.mjs` 输出 | | |
+| Step 5 | 真实 iBOM / TDC 核验与双源手操签收 | | |
 
 **回传材料建议（仅脱敏文本，勿含真实业务表）**：
 1. 上表勾选结果；

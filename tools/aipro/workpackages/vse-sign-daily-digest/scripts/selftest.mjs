@@ -18,6 +18,9 @@ function arg(name, dflt) {
 const useFixture = argv.includes('--fixture') || !arg('file', '');
 const fileArg = arg('file', '');
 const baseArg = arg('baseline', '');
+const tdcFile = arg('tdc-file', '');
+const tdcBaseline = arg('tdc-baseline', '');
+const tdcProject = arg('tdc-project', '');
 const baseDate = arg('baseline-date', '');
 const conclusionsArg = arg('conclusions', '');
 const explicitOut = arg('out', '');
@@ -61,6 +64,9 @@ if (!useFixture) {
     snapshots.push({ role: 'conclusions_file', snapshotPath: path.resolve(conclusionsArg) });
   }
 }
+if (tdcFile) snapshots.push({ role: 'tdc_report_file', snapshotPath: path.resolve(tdcFile) });
+if (tdcBaseline) snapshots.push({ role: 'tdc_baseline_file', snapshotPath: path.resolve(tdcBaseline) });
+if (tdcProject) inputValues.tdc_project = tdcProject;
 
 const childEnv = { ...process.env };
 delete childEnv.VSE_AIPRO_ALLOW_SYSTEM_PYTHON;

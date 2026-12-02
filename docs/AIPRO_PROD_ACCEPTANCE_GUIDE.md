@@ -1,7 +1,7 @@
 # VSE-Toolbox 嵌入 IDC AI Pro — 生产环境（C1）验收测试方案与操作指引
 
-> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（`r7` 生产表单直测版，已按 `gpt-6.2-astra` 架构规格完成 W1–W4 全部整改与双包脱敏校验）。
-> **安全与数据分级边界**：本规范覆盖两类独立组装的分发包——**内部生产包**（`samples/` 仅含 `DEMO` 合成样本，内核含公司内部 784 人花名册种子，**仅限内部授权终端**）与**产品侧脱敏联调包**（`--sanitized` 构建，已替换全部真实花名册与车型示例并经全量名册/UTF-16/文档/XLSX-XML 泄漏阻断校验，用于外部/跨团队宿主联调）。两类包均**不含任何公司凭据、不触碰 iBOM/Aras/TDC/帆软登录接口、不写本机 VSE 数据库**。
+> r8 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.1.0。
+> 内部生产包含 784 行内部花名册种子，仅发公司授权终端。产品侧联调包以合成种子替换，并扫描全量花名册、文本与 XLSX 内部 XML。两包样本均为合成数据。外置设置、决策台账、备份和确认件仅保存在本地授权目录。
 
 ---
 
@@ -9,15 +9,18 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `00_生产环境测试说明与验收清单.md` | 本文档：测试前置、分步操作、通过标准与验收记录表 |
-| `run_prod_smoke.ps1` | 一键只读冒烟验收脚本（自动核对受管运行时、DLP 密文头嗅探、SHA-256、临时文件零残留与工作包自检） |
+| `00_从零开始部署与验收操作指引.md`、`01_完整生产验收规范.md` | 部署指南和本验收规范 |
+| `run_prod_smoke.ps1` | 双源与既有自动化冒烟，校验受管运行时、DLP 文件头、SHA-256、TEMP 与工作包 |
+| `verify_ibom_connector_xlsx.mjs` | iBOM 与 TDC 明文导出只读核验 |
+| `vse_local.mjs`、`手操出日报.bat` | 部署根目录的零额度命令与 Windows 手操菜单 |
 | `skills/vse-sign-daily/` | Skill 发行包：3D 单签署日报（可直接安装到 AI-pro 技能目录） |
 | `skills/vse-project-deliverables/` | Skill 发行包：项目概览、六大交付物与 TIR 简表定位 |
 | `workpackages/vse-sign-daily-digest/` | 3 阶段工作包样板（`validate.mjs` + `selftest.mjs`） |
 | `samples/demo_sign_report_utf16.txt` | 合成 47 列 Unicode UTF-16 TAB 报表样本（`DEMO-A`） |
 | `samples/demo_sign_report_plain.xlsx` | 合成 47 列明文 `.xlsx` 报表样本（与 `.txt` 同源数据） |
+| `samples/demo_sign_report_ibom_realistic_d{1,2}.xlsx`、`samples/demo_sign_report_tdc_realistic_d{1,2}.xlsx` | 两天合成双源样本，含无冲突重叠单和两个来源的独有单 |
 | `samples/nudge_plan.sample.json` | 合成阶段② AI 催办口径样本 |
-| `schemas/agent_cli_aipro_v1.schema.json` | AI-pro 内嵌入口完整 JSON 响应 Schema |
+| `schemas/agent_cli_aipro_v1.schema.json`、`schemas/agent_cli_aipro_v2.schema.json` | 默认响应与 r8 离线双源、外置配置的响应契约 |
 | `SHA256SUMS.txt` | 包内所有文件的逐字节 SHA-256 校验清单 |
 
 ---
@@ -29,7 +32,7 @@
    - **不要**解压到 `skills/`、`.agents/`、`.codex/`、`VSE-Toolbox` 安装/数据目录内部，以及 OneDrive/云盘同步目录、符号链接/联接点或映射网络盘。
 2. **确认 IDC AI Pro 环境**：
    - 默认路径：`D:\IDC AI PRO\resources\bin\node.exe`（若安装路径不同，在脚本命令中通过 `-NodeExe` 指定）；
-   - 受管 Python 组件目录：`%LOCALAPPDATA%\idc_ai_pro\runtime\components\python-core\`（兼容旧路径 `python\`，以及 `python-graphics`、`python-office-com`）。
+   - 受管 Python 组件目录为 `%LOCALAPPDATA%\idc_ai_pro\runtime\components\python-core\`（兼容旧路径 `python\`）。确认 `python-graphics` 提供 Pillow，终端可加载 CJK 字体，以校验严格 8 件成品。
 3. **可选准备（用于真实业务项 C1-3 / C1-4）**：
    - 本机已安装并同步过数据的 `VSE-Toolbox`（v2 安装版或便携版）；
    - 一份用于阻断测试的合成保护容器样本。
@@ -38,7 +41,7 @@
 
 ## 三、分项测试要求与执行步骤
 
-### Step 1：一键基础冒烟验收（覆盖 C1-1 / C1-2 / C1-5 离线 / C1-6）
+### Step 1　一键冒烟验收
 
 打开 PowerShell，进入解压后的目录执行：
 
@@ -49,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 
 > 如 IDC AI Pro 不在 `D:\IDC AI PRO`，追加 `-NodeExe "实际路径\node.exe"`（生产验收默认拒绝静默回退到系统 PATH `node`，仅本机开发调试可追加 `-AllowSystemNode`）；若需指定受管 Python，追加 `-PythonExe "实际路径\python.exe"`。
 
-脚本默认在 `.\.prod-smoke-out\run-<id>\` 下生成本次验收产物和 `smoke-report.txt`，并在控制台打印报告路径。受管进程使用该次运行的 `temp` 子目录。
+验收产物与 `smoke-report.txt` 写入解压目录旁的 `<解压目录名>.prod-smoke-out\run-<id>\`。解压目录的父目录需可写。受管进程使用本次运行的 `temp` 子目录。
 
 | 验收编号 | 检查内容 | 通过标准 |
 | --- | --- | --- |
@@ -58,6 +61,10 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 | **C1-2a** | **受管 Node 落盘明文性（DLP 核心门禁）** | `sign-daily show --fixture --charts --eml --summary-md --remind` 产出全部 9 件文件（3×SVG、3×高清中文 PNG、`report.eml`、`3D单签署进展汇总.md`、`remind.txt`）；脚本逐件核对 SHA-256 且**前 16 字节嗅探均非 DLP 加密容器头**；人工双击打开 `external.png`、`report.eml`、`3D单签署进展汇总.md`、`remind.txt` 确认中文显示清晰、无乱码/打不开。 |
 | **C1-2b** | 临时交接文件零残留 | 成功与失败调用结束后，脚本为子进程指定的 `TEMP` 目录为空。 |
 | **C1-4a** | 合成 `.txt` 与明文 `.xlsx` 一致性 | `samples/demo_sign_report_utf16.txt` 与 `samples/demo_sign_report_plain.xlsx` 计算出的 `summary` 与 `ownerGroups` 逐字段完全一致。 |
+| **C1-4a-tdc-verify** | TDC 合成样本核验 | 47 列，TDC 来源，数字状态码 0 行，3 个去重单与上游对账一致。 |
+| **C1-4a-r8-dual** | 双源 v2 预检与出件 | 双基线有进展，重叠单零冲突，两个来源均有独有单，MD 披露来源。 |
+| **C1-4a-r8-config** | 外置配置 | 初始化，预览并提交各 1 条花名册与规则覆盖。v2 响应披露外置配置和修订号，MD 顶部披露本地覆盖。 |
+| **C1-4a-r8-local / C1-4a-r8-tmp** | 无人值守零额度双源出件 | `vse_local.mjs report` 在 `r8-local-out/` 正好生成 3 个 SVG、3 个 PNG、汇总 MD 与提醒 TXT。PNG 签名正确，8 件均无 DLP 文件头，子进程 TEMP 为空。 |
 | **C1-5a** | WorkPackage 离线校验与自检 | `validate.mjs` 输出 `结构自检通过 ✓`；`selftest.mjs` 的规则兜底模式与 AI 口径样本模式均通过，且 `remind.txt` ≤ 700 字符 / ≤ 32 行。 |
 | **C1-6** | 输出边界与错误规范 | 重复 `--out-dir` 返回 `exit 21` / `output_exists` 且既有文件字节不变；冲突参数返回 `exit 21` / `artifact_options`（非 `70`）且 stderr 以 `IDC_INPUT_ERROR:` 开头、无 Python Traceback。 |
 
@@ -87,6 +94,15 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1 -TestLocalDb
 ### Step 3　明文边界（C1-4b）
 
 用无业务数据的受保护格式样本执行 `run_prod_smoke.ps1 -TestEncryptedXlsx <路径>`。期望 `C1-4b-block` 通过，查询返回退出码 13、`protected_workbook`，且没有生成日报。TDC 和 iBOM 的正常验收均使用获准直接读取的明文导出。
+
+### Step 3a　真实双源出口与无桌面端签收
+
+1. 在公司授权终端通过两个连接器导出同一业务日的 iBOM、TDC 明文工作簿。各自保留原始 47 列，采集上游去重总数用于对账。连续对比时准备同一基线日的两份出口。
+2. 运行 `run_prod_smoke.ps1 -TestRealIbomXlsx <iBOM出口> -TestRealTdcXlsx <TDC出口> -BusinessDate <业务日>`，可附 `-RealUpstreamTotal <iBOM去重总数> -RealTdcUpstreamTotal <TDC去重总数>`。C1-4d 检查 TDC 表头、数字状态码与指定的对账总数，并执行 v2 只读预检。仅记录脱敏计数和门禁状态。
+3. 双击 `手操出日报.bat`，选择「生成日报」，录入两个当日工作簿、两份基线与外置配置，核对精确项目名并逐项确认长周期候选。历史决策只用于预填。可先通过「维护花名册与长周期规则/词表」预览并提交配置覆盖。配置和成品目录均须位于解压目录之外。
+4. 验证双源进展、MD 来源披露、冲突停止出件及 8 件明文成品。人工打开 3 个 PNG 检查中文和预览，检查 TEMP 无残留。
+
+**分发包签收**要求内部包与脱敏包均通过双向清单校验和 19 项必测。真实生产项可记 `SKIP`。**生产可用签收**要求公司授权终端用真实导出取得 C1-4c 与 C1-4d 通过结果，并完成上述双源手操验收。
 
 ### Step 4：AI-pro 客户端内真实对话与卡片验收（C1-5b）
 
@@ -124,6 +140,9 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1 -TestLocalDb
 | C1-3 | 本机 VSE 数据库只读对接（DB SHA-256 零变化 + 生产者门禁状态） | | |
 | C1-4a | 合成 `.txt` 与明文 `.xlsx` 结果一致 | | |
 | C1-4b | 受保护工作簿返回退出码 13，无日报产物 | | |
+| C1-4a-tdc-verify / C1-4a-r8-dual | 合成 TDC 对账、双源 v2 与基线进展 | | |
+| C1-4a-r8-config / C1-4a-r8-local / C1-4a-r8-tmp | 外置配置、8 件手操产物与临时目录 | | |
+| C1-4c / C1-4d | 真实 iBOM 与 TDC 只读核验和双源手操签收 | | |
 | C1-5a | WorkPackage `validate.mjs` & `selftest.mjs` 双模式通过 | | |
 | C1-5b | AI-pro 客户端对话实测（4 条提示词 + 会话 JSONL 脱敏检查） | | |
 | C1-5c | WorkPackage 宿主实机调度确认（如具备上架通道） | | |

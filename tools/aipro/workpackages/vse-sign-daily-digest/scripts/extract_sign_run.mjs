@@ -67,7 +67,8 @@ function run() {
     try {
       child = spawnSync(
         py,
-        ['-B', '-P', '-m', 'services.agent_cli.aipro', 'wp-extract', '--request', reqPath, '--result', pyoutPath],
+        ['-B', '-P', '-m', 'services.agent_cli.aipro', 'wp-extract',
+          '--request', reqPath, '--result', pyoutPath, '--host-result', path.resolve(resPath)],
         { env: buildIsolatedPythonEnv(vseCoreDir), encoding: 'utf-8', maxBuffer: 16 * 1024 * 1024 },
       );
     } catch {

@@ -14,7 +14,7 @@ metadata:
 ## 运行方式（推荐内嵌 Node 包装器，兼容外置 EXE）
 
 - **首选（内嵌包，免装 VSE 即可运行离线报表）**：使用 Skill 目录内 `scripts/vse_run.mjs`，通过 AI-pro 受管 `node.exe`（`IDC_AI_MANAGED_NODE`）拉起受管 Python 计算，并由 Node 原子落盘成品。
-- **兼容（已安装桌面端 VSE-WebUI）**：如未分发内嵌包，也可沿用 `$VseExe --agent-cli` 读取本机数据库；内嵌入口实现 `agent_cli_aipro_v1.schema.json`（兼容 `schemaVersion: "1.0"` 顶层信封），外置 EXE 沿用 `agent_cli_v1.schema.json`。
+- **兼容（已安装桌面端 VSE-WebUI）**：可沿用 `$VseExe --agent-cli` 读取本机数据库，响应按 `agent_cli_v1.schema.json` 校验。内嵌入口默认使用 `agent_cli_aipro_v1.schema.json`，r8 离线 `inspect` 与 `show` 显式传入 `--response-schema 2.0` 时使用 `agent_cli_aipro_v2.schema.json`。
 
 ```powershell
 $NodeExe = if ($env:IDC_AI_MANAGED_NODE) { $env:IDC_AI_MANAGED_NODE } else { 'node' }
@@ -56,6 +56,8 @@ try {
 
 - 普通归档模式省略 `--fixture` 与 `--input-file`，自动只读定位本机 `VSE-Toolbox` 归档库；需要指定库时在 `sign-daily` 前加 `--workspace-project $WorkspaceProject` 或 `--data-root $DataRoot`。
 - `--input-file` 与 `--baseline-file` 接受工作区内的 TDC 或 iBOM 官方 47 列明文 `.xlsx`、带 BOM 的 Unicode TAB `.txt`。iBOM 第 0 列为「序号」，后续 46 列须逐字逐序匹配。保留原始表头。`--project` 须与报表「项目/车型」列全文精确一致（含空格等多段项目名，不自动按前缀合并）。基线另附更早的 `--baseline-date`。
+- **r8 双源日报**。在 `inspect` 和 `show` 上同时使用 `--response-schema 2.0 --input-file <iBOM当日文件> --tdc-input-file <TDC当日文件> --project <iBOM完整项目名>`。TDC 的第一列为「实例号」，项目名不同时显式加 `--tdc-project <TDC完整项目名>`。比较两天时，同传 `--baseline-file <iBOM基线> --tdc-baseline-file <TDC基线> --baseline-date <更早的日期>`。先核对预检中的 `sourceVariant`、`sourceCounts`、`dualSource.conflictCount` 与 `readyToShow`。同单号且签署字段一致的记录只计一次。出现 `dual_source_conflict`、`dual_scope_incomplete` 或 `status_code_unmapped` 时，修正导出再重新预检。
+- **r8 外置配置**。离线 `inspect` 与 `show` 在 `--response-schema 2.0` 下可指定 `--config-dir <本地配置目录>`，只读取其中的 `settings.json`。配置由部署包手操菜单维护。MD 顶部披露规则和花名册来源。历史决策只在手操菜单中预填，本次仍须由人工逐项确认。带外置配置或双源的 v2 确认须绑定本次预检的项目映射、花名册摘要及输入、规则与复核摘要。
 - **离线预检与人工长周期复核（Phase 2）**：不确定表内完整项目名、或 `show` 返回 `11 / scope_absent` / `13 / long_cycle_review` 时，先运行只读 `sign-daily inspect --business-date DATE --input-file RELFILE [--baseline-file RELFILE --baseline-date DATE] [--project-filter TEXT | --project MODEL] [--review-offset N [--review-digest SHA256]] [--data-root DIR | --workspace-project ID]`。
   - 若需选项目：展示 `projects` 中所有完整项目名与单数，请用户明确确认完整原值后再运行。
   - 若 `inspect --project ...` 因候选过多返回 `13 / output_budget_exceeded`，改用 `--review-offset 0` 显式分页拉取，后续页依次携带 `--review-offset <reviewPage.nextOffset> --review-digest <reviewDigest>` 直至 `nextOffset` 为 `null` 集齐全部候选；若返回 `13 / review_digest_mismatch` 说明输入文件或规则已变，必须从 `--review-offset 0` 重来。
@@ -67,6 +69,7 @@ try {
 ## 产物目录
 
 - `--out-dir` 必须是相对于工作区的尚不存在的末级目录（父目录须预先存在），禁止尾随空格或点。
+- **离线零额度手操**。无桌面端时，可在完整部署包根目录双击 `手操出日报.bat`，选择「生成日报」「维护花名册与长周期规则/词表」或「核验导出件」。菜单使用 IDC AI Pro 受管 Node 和 Python，零 Agent 调用。配置与成品目录均选在解压目录之外。日报成功生成 3 个 SVG、3 个 PNG、汇总 MD 和 `remind.txt`。
 
 ## 解读与 AI-pro 原生工具协同
 

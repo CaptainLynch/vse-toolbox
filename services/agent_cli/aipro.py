@@ -21,6 +21,7 @@ from typing import Any, Mapping, Sequence
 
 from core.time_rules import now_utc, to_beijing
 
+from . import aipro_dual, aipro_settings
 from .artifacts import FILES, Output, _rename, protect_data_root, validate_output
 from .charts import (
     COLORS,
@@ -119,14 +120,16 @@ _AIPRO_COMMANDS = {
         "[(--baseline-txt RELTXT | --baseline-file RELFILE) --baseline-date DATE] "
         "[--conclusions-file RELJSON]] "
         "[--limit N] [--charts] [--eml] [--rich-png|--no-rich-png] "
-        "[--summary-md] [--remind [--remind-limit N]] [--out-dir RELDIR]"
+        "[--summary-md] [--remind [--remind-limit N]] [--out-dir RELDIR] "
+        "[--response-schema 1.0|2.0] [--tdc-input-file RELFILE [--tdc-baseline-file RELFILE] [--tdc-project MODEL]]"
     ),
     "sign-daily.inspect": (
         "sign-daily inspect --business-date DATE --input-file RELFILE "
         "[--baseline-file RELFILE --baseline-date DATE] "
         "[--project MODEL | --project-filter TEXT] "
         "[--review-offset N [--review-digest SHA256]] "
-        "[--data-root DIR | --workspace-project ID]"
+        "[--data-root DIR | --workspace-project ID] "
+        "[--response-schema 1.0|2.0] [--tdc-input-file RELFILE [--tdc-baseline-file RELFILE] [--tdc-project MODEL]]"
     ),
     "tir-report.show": "tir-report show [--project MODEL] [--business-date DATE]",
 }
@@ -144,20 +147,22 @@ _SUMMARY_MD_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _canonical_sha256(obj: Any) -> str:
-    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    return aipro_settings.canonical_sha256(obj)
 
 
 # ── Pillow 高清中文图渲染（缺失依赖或字体时返回 None 回退点阵） ──────────
 
 
-def _find_cjk_font_path() -> str | None:
+def _cjk_font_paths():
     env_font = os.environ.get("IDC_AI_CJK_FONT", "").strip()
     candidates = (env_font, *_FONT_CANDIDATES) if env_font else _FONT_CANDIDATES
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
-            return candidate
-    return None
+            yield candidate
+
+
+def _find_cjk_font_path() -> str | None:
+    return next(_cjk_font_paths(), None)
 
 
 def _pil_resampling(ImageModule: Any) -> int:
@@ -165,6 +170,21 @@ def _pil_resampling(ImageModule: Any) -> int:
     if resampling is not None and hasattr(resampling, "LANCZOS"):
         return int(resampling.LANCZOS)
     return int(getattr(ImageModule, "LANCZOS", 1))
+
+
+def _load_cjk_chart_font(image_font, size):
+    # A loadable Western font may return the same missing-glyph box for every
+    # Chinese character. Require distinct glyphs for the empty-chart label.
+    for font_path in _cjk_font_paths():
+        try:
+            font = image_font.truetype(font_path, size)
+            missing = bytes(font.getmask("\U0010ffff"))
+            glyphs = {bytes(font.getmask(char)) for char in "本阶段无未签"}
+            if len(glyphs) == 6 and missing not in glyphs and all(any(mask) for mask in glyphs):
+                return font
+        except OSError:
+            continue
+    return None
 
 
 def render_rich_png(title: str, model: Any) -> bytes | None:
@@ -175,15 +195,9 @@ def render_rich_png(title: str, model: Any) -> bytes | None:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
         return None
-    font_path = _find_cjk_font_path()
-    if not font_path:
-        return None
-
     scale = 2
-    try:
-        font_reg = ImageFont.truetype(font_path, 12 * scale)
-        font_bold = ImageFont.truetype(font_path, 12 * scale)
-    except OSError:
+    font_reg = _load_cjk_chart_font(ImageFont, 12 * scale)
+    if font_reg is None:
         return None
 
     img = Image.new("RGB", (WIDTH * scale, model.height * scale), "#ffffff")
@@ -193,7 +207,7 @@ def render_rich_png(title: str, model: Any) -> bytes | None:
         draw.text((32 * scale, 38 * scale), "本阶段无未签", fill="#30323a", font=font_reg, anchor="ls")
     else:
         for x, y, label, stats in model.captions:
-            draw.text((x * scale, y * scale), str(label), fill="#30323a", font=font_bold, anchor="ls")
+            draw.text((x * scale, y * scale), str(label), fill="#30323a", font=font_reg, anchor="ls")
             draw.text((x * scale, (y + 15) * scale), str(stats), fill="#30323a", font=font_reg, anchor="ls")
         for value, y in model.grid:
             gy = int(round(y * scale))
@@ -219,6 +233,29 @@ def render_rich_png(title: str, model: Any) -> bytes | None:
     if len(raw) > BUDGETS["chartBytes"]:
         raise Failure("blocked", "artifact_budget_exceeded")
     return raw
+
+
+def _render_sign_png(title, model, required):
+    try:
+        rich = render_rich_png(title, model)
+        if required and rich is not None:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(rich), formats=["PNG"]) as image:
+                if image.size != (WIDTH, model.height):
+                    raise ValueError("invalid chart dimensions")
+                image.verify()
+    except Failure as exc:
+        if exc.code == "artifact_budget_exceeded" or not required:
+            raise
+        raise Failure("blocked", "rich_png_unavailable") from None
+    except Exception:
+        if not required:
+            raise
+        raise Failure("blocked", "rich_png_unavailable") from None
+    if required and rich is None:
+        raise Failure("blocked", "rich_png_unavailable")
+    return rich
 
 
 def render_distribution_png(kind: str, groups: Sequence[tuple[str, Sequence[tuple[str, Any]]]]) -> bytes | None:
@@ -389,7 +426,11 @@ def _review_digest(
     seed_version: str | None,
     rules_digest: str,
     candidate_keys: Sequence[str],
+    evidence: Mapping[str, Any] | None = None,
+    config_digest: str | None = None,
 ) -> str:
+    if evidence is not None:
+        return aipro_dual.review_digest(evidence, business_date, baseline_date, candidate_keys, config_digest)
     return _canonical_sha256({
         "inputSha256": input_sha256,
         "baselineSha256": baseline_sha256,
@@ -473,6 +514,8 @@ def _verify_conclusions_file(
     seed_version: str | None,
     rules_digest: str,
     pending_review: Sequence[Mapping[str, Any]],
+    evidence: Mapping[str, Any] | None = None,
+    config_digest: str | None = None,
 ) -> dict[str, bool]:
     """严格校验人工长周期确认文件：绑定文件、基线、项目、日期、规则与候选集；缺项/多出/重复/篡改一律阻断。"""
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -488,16 +531,22 @@ def _verify_conclusions_file(
             if path.suffix.lower() != ".json":
                 raise Failure("blocked", "conclusions_unverified")
         raw_bytes = read_file(path, _CONCLUSIONS_MAX_BYTES)
-        doc = json.loads(raw_bytes.decode("utf-8-sig"))
+        doc = json.loads(
+            raw_bytes.decode("utf-8-sig"), object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant,
+        )
     except (OSError, UnicodeError, ValueError, Failure):
         raise Failure("blocked", "conclusions_unverified") from None
 
     if not isinstance(doc, dict):
         raise Failure("blocked", "conclusions_unverified")
     keys = set(doc.keys())
-    if not _CONCLUSIONS_REQUIRED_FIELDS.issubset(keys) or not keys.issubset(_CONCLUSIONS_ALLOWED_FIELDS):
+    fields_v2 = {"projectBinding", "rosterDigest"} if evidence is not None else set()
+    if not (_CONCLUSIONS_REQUIRED_FIELDS | fields_v2) <= keys <= (_CONCLUSIONS_ALLOWED_FIELDS | fields_v2):
         raise Failure("blocked", "conclusions_unverified")
-    if doc.get("schemaVersion") != "1.0" or doc.get("kind") != "sign_daily_long_cycle_conclusions":
+    version = "2.0" if evidence is not None else "1.0"
+    if doc.get("schemaVersion") != version or doc.get("kind") != "sign_daily_long_cycle_conclusions":
+        raise Failure("blocked", "conclusions_unverified")
+    if evidence is not None and any(doc[key] != evidence[key] for key in fields_v2):
         raise Failure("blocked", "conclusions_unverified")
     if doc.get("confirmedByHuman") is not True:
         raise Failure("blocked", "conclusions_unverified")
@@ -529,6 +578,8 @@ def _verify_conclusions_file(
         seed_version=seed_version,
         rules_digest=rules_digest,
         candidate_keys=pending_keys,
+        evidence=evidence,
+        config_digest=config_digest,
     )
     if (
         doc.get("project") != project
@@ -550,9 +601,12 @@ def _verify_conclusions_file(
         if not isinstance(sig, str):
             raise Failure("blocked", "conclusions_unverified")
         payload_without_sig = {k: v for k, v in doc.items() if k != "receiptSignature"}
-        canonical = json.dumps(
-            payload_without_sig, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
+        try:
+            canonical = json.dumps(
+                payload_without_sig, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            ).encode("utf-8")
+        except (UnicodeError, ValueError):
+            raise Failure("blocked", "conclusions_unverified") from None
         expected_sig = hmac.new(receipt_key.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig.lower(), expected_sig):
             raise Failure("blocked", "conclusions_unverified")
@@ -578,6 +632,17 @@ def _verify_conclusions_file(
     if set(verified_map.keys()) != expected_key_set:
         raise Failure("blocked", "conclusions_unverified")
     return verified_map
+
+
+def _unique_json_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON member")
+    return obj
+
+
+def _reject_json_constant(_value):
+    raise ValueError("nonfinite JSON number")
 
 
 # ── Markdown 汇总与弹窗提醒文本（去重人数、紧急优先、AI 严格清洗） ───────
@@ -760,6 +825,20 @@ def _format_rate(value: Any) -> str:
     return f"{value}%" if value is not None else "—"
 
 
+def _markdown_config_line(provenance):
+    if not aipro_settings.valid_config_meta(provenance):
+        return None
+    mode_label = {"seed": "内置种子", "overlay": "内置种子 + 本地覆盖", "replace": "本地全量替换"}
+    roster, rules = provenance["rosterMode"], provenance["rulesMode"]
+    labels = " / ".join(dict.fromkeys((mode_label[roster], mode_label[rules])))
+    version = provenance["seedVersion"] or ""
+    seed = version if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", version) else "—"
+    return (
+        f"- 配置来源：{labels}｜种子版本：{seed}｜花名册模式：{roster}｜规则模式：{rules}"
+        f"｜规则摘要：{provenance['rulesDigest'][:12]}｜花名册摘要：{provenance['rosterDigest'][:12]}"
+    )
+
+
 def render_sign_markdown(
     data: Mapping[str, Any],
     nudge_plan: Mapping[str, Any] | None = None,
@@ -782,7 +861,9 @@ def render_sign_markdown(
     depts = "、".join(scope.get("departments") or []) or "全科室"
     if scope.get("watchlistOnly"):
         depts += "（关注清单）"
-    src_label = {"synthetic": "合成演示", "release_seed": "离线导入", "stored_report": "定时归档"}.get(
+    src_label = {
+        "synthetic": "合成演示", "release_seed": "离线导入", "external_config": "离线导入", "stored_report": "定时归档",
+    }.get(
         str(prov.get("settingsSource") or ""), "未知",
     )
     total = (data.get("summary") or {}).get("total") or {}
@@ -811,8 +892,11 @@ def render_sign_markdown(
     lines = [
         f"# 3D单签署进展汇总（{project} · {bdate}）",
         "",
-        scope_line,
     ]
+    config_line = _markdown_config_line(prov)
+    if config_line is not None:
+        lines.append(config_line)
+    lines.append(scope_line)
     if prov.get("baselineRejected") is True:
         lines.append(f"- 注意：{_BASELINE_REJECTED_NOTE}")
     lines.extend([
@@ -1282,6 +1366,7 @@ def _collect_sign_artifacts(
     want_remind: bool,
     remind_limit: int,
     summary_counts: Mapping[str, int] | None = None,
+    require_rich_png: bool = False,
 ) -> list[dict[str, Any]]:
     mail = leaf("mail")
     charts: dict[str, Any] = {}
@@ -1305,7 +1390,7 @@ def _collect_sign_artifacts(
         if want_charts:
             files_map[key] = (FILES[key], "image/svg+xml", sign_svg(title, model))
             if want_rich_png:
-                rich = render_rich_png(title, model)
+                rich = _render_sign_png(title, model, require_rich_png)
                 if rich is not None:
                     used_rich = True
                     fname, mime = _EXTRA_FILES[f"{key}-png"]
@@ -1451,6 +1536,57 @@ def _peel_pyout(argv: list[str]) -> tuple[str | None, list[str], bool]:
     return pyout, rest, bad
 
 
+_V2_FLAGS = {
+    "--tdc-input-file": "tdc_input", "--tdc-baseline-file": "tdc_baseline",
+    "--tdc-project": "tdc_project", "--config-dir": "config_dir", "--require-full-bundle": "require_full_bundle",
+}
+
+
+def _response_version(argv):
+    positions = [i for i, token in enumerate(argv) if token == "--response-schema"]
+    if len(positions) == 1 and argv[positions[0] + 1:positions[0] + 2] == ["2.0"]:
+        return "2.0"
+    return "1.0"
+
+
+def _peel_response_flags(argv, version):
+    options = {}
+    seen = set()
+    rest = []
+    tokens = iter(argv)
+    for token in tokens:
+        flag = token.split("=", 1)[0]
+        if flag != "--response-schema" and flag not in _V2_FLAGS:
+            rest.append(token)
+            continue
+        if token != flag or flag in seen:
+            raise invalid()
+        seen.add(flag)
+        if flag == "--require-full-bundle":
+            options["require_full_bundle"] = True
+            continue
+        value = next(tokens, None)
+        if not value or value.startswith("--"):
+            raise invalid()
+        if flag == "--response-schema":
+            if value != version:
+                raise invalid()
+        else:
+            options[_V2_FLAGS[flag]] = value
+    if "tdc_project" in options:
+        options["tdc_project"] = sign_project_text(options["tdc_project"])
+    return rest, options
+
+
+def _baseline_day(value, version):
+    try:
+        return _date(value)
+    except Failure:
+        if version == "2.0":
+            raise invalid("invalid_baseline_date") from None
+        raise
+
+
 def _extract_aipro_flags(argv: list[str]) -> tuple[dict[str, Any], list[str]]:
     opts: dict[str, Any] = {
         "rich_png": False,
@@ -1559,6 +1695,8 @@ def _compose_from_files(
     *,
     conclusions_file: str | None = None,
     workspace_relative: bool = True,
+    offline_options: Mapping[str, Any] | None = None,
+    config: aipro_settings.LoadedConfig | None = None,
 ):
     service, rules = leaf("service"), leaf("rules")
     day = params.business_date
@@ -1566,19 +1704,31 @@ def _compose_from_files(
         raise invalid("invalid_date")
     if params.eml:
         raise Failure("blocked", "manual_eml_unavailable")
-    source, input_sha256, _ = load_offline_source_with_digest(
-        input_file, day, workspace_relative=workspace_relative,
-    )
-    baseline = None
-    baseline_sha256 = None
-    if baseline_file:
-        baseline, baseline_sha256, _ = load_offline_source_with_digest(
-            baseline_file, params.baseline_date, workspace_relative=workspace_relative,
+    evidence = None
+    config_digest = config.content_digest if config is not None else None
+    if offline_options is not None:
+        inputs = aipro_dual.load_inputs(
+            input_file, baseline_file, day, params.baseline_date, params.project,
+            workspace_relative=workspace_relative, config=config, **offline_options,
         )
-        if baseline and not any(rules.cell_text(row.get("项目/车型")) == params.project for row in baseline.records):
-            baseline = None
-    effective = service.Effective.seeds()
+        if inputs.blockers:
+            raise Failure("blocked", inputs.blockers[0])
+        source, baseline, effective, evidence = inputs.source, inputs.baseline, inputs.effective, inputs.evidence
+        input_sha256, baseline_sha256 = evidence["inputSha256"], evidence["baselineSha256"]
+    else:
+        source, input_sha256, _ = load_offline_source_with_digest(
+            input_file, day, workspace_relative=workspace_relative,
+        )
+        baseline, baseline_sha256 = None, None
+        if baseline_file:
+            baseline, baseline_sha256, _ = load_offline_source_with_digest(
+                baseline_file, params.baseline_date, workspace_relative=workspace_relative,
+            )
+        effective = service.Effective.seeds()
+    if baseline and not any(rules.cell_text(row.get("项目/车型")) == params.project for row in baseline.records):
+        baseline = None
     verified_conclusions: dict[str, bool] | None = None
+    pending_review = []
     if conclusions_file is not None:
         pending_review, _, _, _ = _inspect_project_gates(
             source, baseline, params.project, day, params.baseline_date, effective,
@@ -1592,8 +1742,10 @@ def _compose_from_files(
             input_sha256=input_sha256,
             baseline_sha256=baseline_sha256,
             seed_version=service.seed_version(),
-            rules_digest=_rules_digest(effective),
+            rules_digest=evidence["rulesDigest"] if evidence is not None else _rules_digest(effective),
             pending_review=pending_review,
+            evidence=evidence,
+            config_digest=config_digest,
         )
     store = MemoryBaseline(params.project, baseline, conclusions=verified_conclusions)
     try:
@@ -1607,7 +1759,20 @@ def _compose_from_files(
     raw["thresholds"] = THRESHOLDS
     raw["snapshotAt"] = None
     _gate(raw)
+    if evidence is not None:
+        evidence["reviewDigest"] = aipro_dual.review_digest(
+            evidence, day, params.baseline_date, [item["normalized"] for item in pending_review], config_digest,
+        )
+        raw["offlineEvidence"] = evidence
     return raw, {"projects": [params.project], "departments": [], "watchlistOnly": False}
+
+
+def _project_aipro_sign_report(raw, scope, request):
+    reply, thresholds = project_sign_report(raw, scope, request)
+    if "offlineEvidence" in raw:
+        reply["data"]["provenance"].update(raw["offlineEvidence"])
+        reply["schemaVersion"] = "2.0"
+    return reply, thresholds
 
 
 def _is_tir_command(argv: list[str]) -> bool:
@@ -1624,9 +1789,11 @@ def _is_sign_inspect_command(argv: list[str]) -> bool:
     return argv[index:index + 2] == ["sign-daily", "inspect"]
 
 
-def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
+def _parse_sign_inspect_command(argv: list[str], version="1.0", offline_options=None) -> dict[str, Any]:
     from .contract import Root
 
+    if "--fixture" in argv and offline_options and "config_dir" in offline_options:
+        raise invalid("binding_conflict")
     data_root = None
     workspace_project = None
     i = 0
@@ -1674,7 +1841,7 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         elif tok == "--baseline-file":
             vals["baseline_file"] = val
         elif tok == "--baseline-date":
-            vals["baseline_date"] = _date(val)
+            vals["baseline_date"] = _baseline_day(val, version)
         elif tok == "--project":
             vals["project"] = sign_project_text(val)
         elif tok == "--project-filter":
@@ -1691,6 +1858,8 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
             raise invalid()
         i += 2
 
+    if not vals["input_file"] and offline_options:
+        raise invalid("binding_conflict")
     if vals["business_date"] is None or not vals["input_file"]:
         raise invalid()
     if vals["business_date"] > to_beijing(now_utc()).date():
@@ -1701,6 +1870,8 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         raise invalid("baseline_pair_required")
     if vals["baseline_date"] is not None and vals["baseline_date"] >= vals["business_date"]:
         raise invalid("invalid_baseline_date")
+    if version == "2.0" and (data_root is not None or workspace_project is not None):
+        raise invalid("binding_conflict")
     if (data_root is not None or workspace_project is not None) and vals["project"] is None:
         raise invalid("artifact_options")
     if vals["review_offset"] is not None and vals["project"] is None:
@@ -1709,7 +1880,7 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         raise invalid("artifact_options")
     if vals["review_offset"] is not None and vals["review_offset"] > 0 and vals["review_digest"] is None:
         raise invalid("review_digest_required")
-    return {"root": Root(data_root, workspace_project), **vals}
+    return {"root": Root(data_root, workspace_project), "offline_options": offline_options, **vals}
 
 
 def _encoded_reply_bytes(reply: Mapping[str, Any]) -> int:
@@ -1729,6 +1900,7 @@ def _check_conclusions_budget(
     rules_digest: str,
     review_digest: str,
     all_review_items: Sequence[Mapping[str, Any]],
+    evidence: Mapping[str, Any] | None = None,
 ) -> None:
     if not all_review_items:
         return
@@ -1752,6 +1924,10 @@ def _check_conclusions_budget(
             for item in all_review_items
         ],
     }
+    if evidence is not None:
+        minimal_doc.update(
+            schemaVersion="2.0", projectBinding=evidence["projectBinding"], rosterDigest=evidence["rosterDigest"],
+        )
     raw = json.dumps(minimal_doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(raw) > _CONCLUSIONS_MAX_BYTES:
         raise Failure("blocked", "conclusions_budget_exceeded")
@@ -1808,15 +1984,30 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
     selected = parsed["project"]
     review_offset = parsed["review_offset"]
     expected_review_digest = parsed["review_digest"]
-    source, input_sha256, variant = load_offline_source_with_digest(
-        parsed["input_file"], bdate, workspace_relative=True,
-    )
-    baseline = None
-    baseline_sha256 = None
-    if parsed["baseline_file"]:
-        baseline, baseline_sha256, _ = load_offline_source_with_digest(
-            parsed["baseline_file"], baseline_date, workspace_relative=True,
+    evidence = None
+    blockers = []
+    config = None
+    if parsed["offline_options"] is not None:
+        options = dict(parsed["offline_options"])
+        config = aipro_settings.load_config(options.pop("config_dir", None))
+        inputs = aipro_dual.load_inputs(
+            parsed["input_file"], parsed["baseline_file"], bdate, baseline_date, selected,
+            config=config, **options,
         )
+        source, baseline, effective, evidence = inputs.source, inputs.baseline, inputs.effective, inputs.evidence
+        input_sha256, baseline_sha256 = evidence["inputSha256"], evidence["baselineSha256"]
+        variant = evidence["sourceVariant"]
+        blockers = inputs.blockers
+    else:
+        source, input_sha256, variant = load_offline_source_with_digest(
+            parsed["input_file"], bdate, workspace_relative=True,
+        )
+        baseline, baseline_sha256 = None, None
+        if parsed["baseline_file"]:
+            baseline, baseline_sha256, _ = load_offline_source_with_digest(
+                parsed["baseline_file"], baseline_date, workspace_relative=True,
+            )
+        effective = service.Effective.seeds()
 
     by_proj: dict[str, list[Any]] = {}
     for row in source.records:
@@ -1847,9 +2038,8 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
             "selectionId": _selection_id(input_sha256, proj),
         })
 
-    effective = service.Effective.seeds()
     seed_ver = display(service.seed_version())
-    r_digest = _rules_digest(effective)
+    r_digest = evidence["rulesDigest"] if evidence is not None else _rules_digest(effective)
     reply = result("sign-daily.inspect", "txt")
     returned_projects = take(reply, "projects", project_rows, 50)
 
@@ -1862,9 +2052,19 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
     summary_preview = None
 
     if selected is not None:
-        review_raw, status_blocked, signer_conflicts, summary_preview = _inspect_project_gates(
-            source, baseline, selected, bdate, baseline_date, effective,
+        history = (
+            aipro_settings.load_decisions(config.directory, evidence["projectBinding"])
+            if config is not None and config.directory is not None else {}
         )
+        try:
+            review_raw, status_blocked, signer_conflicts, summary_preview = _inspect_project_gates(
+                source, baseline, selected, bdate, baseline_date, effective,
+            )
+        except Failure as exc:
+            if exc.code != "scope_absent" or not blockers:
+                raise
+            review_raw = []
+        status_blocked |= "status_code_unmapped" in blockers
         desktop_map: dict[str, bool] | None = None
         root = parsed["root"]
         if root.data_root is not None or root.workspace_project is not None:
@@ -1886,7 +2086,7 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
             ):
                 raise Failure("blocked", "gate_unverified")
             candidate_keys.append(key)
-            all_review_items.append({
+            review_item = {
                 "candidateId": _candidate_id(selected, key),
                 "key": key,
                 "names": names,
@@ -1897,31 +2097,41 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
                 "todayFlows": int(item.get("flows") or 0),
                 "baselineFlows": int(item.get("baselineFlows") or 0),
                 "desktopConclusion": (desktop_map.get(key) if desktop_map is not None else None),
-            })
-        review_digest = _review_digest(
-            input_sha256=input_sha256,
-            baseline_sha256=baseline_sha256,
-            project=selected,
-            business_date=bdate,
-            baseline_date=baseline_date,
-            seed_version=seed_ver,
-            rules_digest=r_digest,
-            candidate_keys=candidate_keys,
-        )
-        if expected_review_digest is not None and expected_review_digest != review_digest:
+            }
+            if key in history:
+                entry = history[key]
+                review_item["configDecision"] = entry["include"]
+                review_item["configDecisionDrifted"] = entry["rulesDigest"] != r_digest
+            all_review_items.append(review_item)
+        if not blockers:
+            review_digest = _review_digest(
+                input_sha256=input_sha256,
+                baseline_sha256=baseline_sha256,
+                project=selected,
+                business_date=bdate,
+                baseline_date=baseline_date,
+                seed_version=seed_ver,
+                rules_digest=r_digest,
+                candidate_keys=candidate_keys,
+                evidence=evidence,
+                config_digest=config.content_digest if config is not None else None,
+            )
+        if not blockers and expected_review_digest is not None and expected_review_digest != review_digest:
             raise Failure("blocked", "review_digest_mismatch")
-        _check_conclusions_budget(
-            project=selected,
-            business_date=bdate,
-            baseline_date=baseline_date,
-            input_sha256=input_sha256,
-            baseline_sha256=baseline_sha256,
-            seed_version=seed_ver,
-            rules_digest=r_digest,
-            review_digest=review_digest,
-            all_review_items=all_review_items,
-        )
-        ready_to_show = (not all_review_items) and (not status_blocked) and (signer_conflicts == 0)
+        if review_digest is not None:
+            _check_conclusions_budget(
+                project=selected,
+                business_date=bdate,
+                baseline_date=baseline_date,
+                input_sha256=input_sha256,
+                baseline_sha256=baseline_sha256,
+                seed_version=seed_ver,
+                rules_digest=r_digest,
+                review_digest=review_digest,
+                all_review_items=all_review_items,
+                evidence=evidence,
+            )
+        ready_to_show = not (blockers or all_review_items or status_blocked or signer_conflicts)
 
     reply["data"] = {
         "businessDate": bdate.isoformat(),
@@ -1941,6 +2151,15 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
         "desktopConclusionsSource": desktop_src,
         "summaryPreview": summary_preview,
     }
+    if evidence is not None:
+        reply["schemaVersion"] = "2.0"
+        reply["data"].update(evidence)
+        counts = dict.fromkeys(aipro_dual.ROLES, 0) if selected is not None else None
+        reply["data"]["sourceCounts"] = summary_preview["sourceCounts"] if summary_preview is not None else counts
+        reply["data"]["blockers"] = [
+            *blockers, *(["gate_unverified"] if signer_conflicts else []),
+            *(["long_cycle_review"] if all_review_items else []),
+        ]
 
     if selected is not None:
         total = len(all_review_items)
@@ -1991,27 +2210,58 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
     return reply
 
 
+def _aipro_command_hint(argv):
+    for index in range(len(argv) - 1):
+        if argv[index:index + 2] == ["sign-daily", "inspect"]:
+            return "sign-daily.inspect"
+    if _is_tir_command(argv):
+        return "tir-report.show"
+    return command_hint(argv)
+
+
 def _run_cli_submode(argv: list[str]) -> int:
     pyout_path, raw_rest, pyout_bad = _peel_pyout(argv)
-    if _is_tir_command(raw_rest):
-        command = "tir-report.show"
-    elif _is_sign_inspect_command(raw_rest):
-        command = "sign-daily.inspect"
-    else:
-        command = command_hint(raw_rest)
+    command = _aipro_command_hint(raw_rest)
+    response_version = _response_version(raw_rest)
+    requires_v2 = response_version == "1.0" and any(token.split("=", 1)[0] in _V2_FLAGS for token in raw_rest)
     source_tag: str | None = None
     files_payload: list[dict[str, Any]] = []
     target_rel: str | None = None
+    config_flag = next(
+        (raw_rest[i + 1] for i, flag in enumerate(raw_rest[:-1]) if flag == "--config-dir"), None,
+    )
 
     try:
+        try:
+            aipro_settings.protect_write_path(config_flag, pyout_path)
+        except Failure:
+            pyout_path = None
+            if not requires_v2:
+                raise
+        if requires_v2:
+            raise invalid()
         if pyout_bad:
+            raise invalid()
+        raw_rest, offline_options = _peel_response_flags(raw_rest, response_version)
+        require_full_bundle = offline_options.pop("require_full_bundle", False)
+        if require_full_bundle and command != "sign-daily.show":
+            raise invalid("artifact_options")
+        if response_version == "2.0" and command not in ("sign-daily.inspect", "sign-daily.show"):
             raise invalid()
         if _is_sign_inspect_command(raw_rest):
             command, source_tag = "sign-daily.inspect", "txt"
-            parsed_inspect = _parse_sign_inspect_command(raw_rest)
+            parsed_inspect = _parse_sign_inspect_command(
+                raw_rest, response_version, offline_options if response_version == "2.0" else None,
+            )
             reply = _sign_inspect(parsed_inspect)
         else:
             opts, rest = _extract_aipro_flags(raw_rest)
+            if require_full_bundle and (
+                "--charts" not in rest or "--out-dir" not in rest or "--eml" in rest
+                or not opts["summary_md"] or not opts["remind"] or opts["no_rich_png"]
+                or opts["remind_limit"] > 700
+            ):
+                raise invalid("artifact_options")
             is_tir = _is_tir_command(rest)
             command = "tir-report.show" if is_tir else command_hint(rest)
             disallowed_on_non_sign = (
@@ -2033,6 +2283,13 @@ def _run_cli_submode(argv: list[str]) -> int:
                 reply = result(command, source_tag, data)
             else:
                 parse_argv = list(rest)
+                if response_version == "2.0":
+                    if "--fixture" in parse_argv or not (opts["input_file"] or "--input-txt" in parse_argv):
+                        raise invalid("binding_conflict")
+                    if "--baseline-date" in parse_argv:
+                        idx = parse_argv.index("--baseline-date")
+                        if idx + 1 < len(parse_argv):
+                            _baseline_day(parse_argv[idx + 1], response_version)
                 if opts["input_file"] is not None:
                     if any(flag in parse_argv for flag in ("--fixture", "--input-txt", "--data-root", "--workspace-project")):
                         raise invalid("binding_conflict")
@@ -2043,7 +2300,7 @@ def _run_cli_submode(argv: list[str]) -> int:
                         parse_argv.extend(["--baseline-txt", "__aipro_base__.txt"])
                 elif opts["baseline_file"] is not None:
                     raise invalid("baseline_pair_required")
-                elif opts["conclusions_file"] is not None:
+                elif opts["conclusions_file"] is not None and response_version == "1.0":
                     raise invalid("artifact_options")
 
                 if (opts["remind"] or opts["summary_md"]) and "--charts" not in parse_argv and "--eml" not in parse_argv:
@@ -2067,16 +2324,27 @@ def _run_cli_submode(argv: list[str]) -> int:
                     if params.business_date > to_beijing(now_utc()).date():
                         raise invalid("invalid_date")
                     effective_out = params.out_dir or opts["extra_out_dir"]
+                    config_dir = offline_options.pop("config_dir", None)
+                    config = None
+                    if config_dir is not None:
+                        if request.source != "txt":
+                            raise invalid("binding_conflict")
+                        out_path = workspace().joinpath(*relative_parts(effective_out)) if effective_out else None
+                        config = aipro_settings.load_config(config_dir, out_dir=out_path)
                     target = None
                     if effective_out is not None:
                         target = validate_output(effective_out, request.root)
                         target_rel = target.relative
                     producer_state = "verified"
-                    if opts["input_file"] is not None:
+                    if opts["input_file"] is not None or response_version == "2.0":
+                        if response_version == "2.0" and request.source != "txt":
+                            raise invalid("binding_conflict")
                         effective_baseline = opts["baseline_file"] or params.baseline_txt
                         raw, scope = _compose_from_files(
-                            params, opts["input_file"], effective_baseline,
+                            params, opts["input_file"] or params.input_txt, effective_baseline,
                             conclusions_file=opts["conclusions_file"],
+                            offline_options=offline_options if response_version == "2.0" else None,
+                            config=config,
                         )
                     elif request.source == "archive":
                         data_source = resolve_data_source(request.root)
@@ -2090,7 +2358,7 @@ def _run_cli_submode(argv: list[str]) -> int:
                     else:
                         raw, scope = compose_offline(params)
 
-                    reply, thresholds = project_sign_report(raw, scope, request)
+                    reply, thresholds = _project_aipro_sign_report(raw, scope, request)
                     if producer_state == "unverified_portable":
                         reply["meta"]["warnings"].append("producer_unverified")
                     want_any = params.charts or params.eml or opts["remind"] or opts["summary_md"]
@@ -2099,10 +2367,11 @@ def _run_cli_submode(argv: list[str]) -> int:
                         files_payload = _collect_sign_artifacts(
                             reply, raw, thresholds, target,
                             want_charts=params.charts, want_eml=params.eml,
-                            want_rich_png=opts["rich_png"] and not opts["no_rich_png"],
+                            want_rich_png=require_full_bundle or (opts["rich_png"] and not opts["no_rich_png"]),
                             want_summary_md=opts["summary_md"], want_remind=opts["remind"],
                             remind_limit=opts["remind_limit"],
                             summary_counts=counts,
+                            require_rich_png=require_full_bundle or (response_version == "2.0" and opts["rich_png"]),
                         )
                 else:
                     if opts["remind"] or opts["summary_md"] or opts["input_file"] or opts["conclusions_file"]:
@@ -2123,16 +2392,20 @@ def _run_cli_submode(argv: list[str]) -> int:
                                     files_map[f"{kind}-png"] = (fname, mime, rich)
                         files_payload = _finalize_artifacts(reply, bundle.target, files_map)
 
+        reply["schemaVersion"] = response_version
         raw_line = encode_response(reply)
     except Failure as failure:
         reply = error_result(command, source_tag, failure)
+        reply["schemaVersion"] = response_version
         raw_line = encode_response(reply)
         files_payload = []
         target_rel = None
         if failure.status == "invalid_request":
-            sys.stderr.write(f"{IDC_INPUT_ERROR}{failure.code}\n")
+            diagnostic = "response_schema_required" if requires_v2 else failure.code
+            sys.stderr.write(f"{IDC_INPUT_ERROR}{diagnostic}\n")
     except Exception:
         reply = error_result(command, source_tag, Failure("internal_error", "unexpected_error"))
+        reply["schemaVersion"] = response_version
         raw_line = encode_response(reply)
         files_payload = []
         target_rel = None
@@ -2148,7 +2421,14 @@ def _run_cli_submode(argv: list[str]) -> int:
             "targetDir": target_rel,
             "files": files_payload,
         }
-        Path(pyout_path).write_text(json.dumps(pyout_doc, ensure_ascii=False), encoding="utf-8")
+        try:
+            with Path(pyout_path).open("x" if config_flag is not None else "w", encoding="utf-8") as stream:
+                json.dump(pyout_doc, stream, ensure_ascii=False)
+        except FileExistsError:
+            rejected = error_result(command, source_tag, invalid("output_exists"))
+            rejected["schemaVersion"] = response_version
+            sys.stdout.buffer.write(encode_response(rejected))
+            return EXIT["invalid_request"]
     else:
         if files_payload and target_rel is not None:
             _publish_direct(target_rel, files_payload)
@@ -2215,6 +2495,16 @@ def _require_run_id(request: Mapping[str, Any]) -> str:
 
 
 def _snapshot_for_role(request: Mapping[str, Any], role: str) -> str | None:
+    snapshot = _snapshot_binding(request, role)
+    if snapshot is None:
+        return None
+    path = snapshot.get("snapshotPath") or snapshot.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise invalid("invalid_input_snapshot")
+    return path
+
+
+def _snapshot_binding(request: Mapping[str, Any], role: str) -> Mapping[str, Any] | None:
     snapshots = request.get("inputSnapshots")
     if snapshots is None:
         return None
@@ -2223,12 +2513,24 @@ def _snapshot_for_role(request: Mapping[str, Any], role: str) -> str | None:
     matches = [sn for sn in snapshots if isinstance(sn, Mapping) and sn.get("role") == role]
     if len(matches) > 1:
         raise invalid("duplicate_input_snapshot")
-    if not matches:
-        return None
-    path = matches[0].get("snapshotPath") or matches[0].get("path")
-    if not isinstance(path, str) or not path.strip():
-        raise invalid("invalid_input_snapshot")
-    return path
+    return matches[0] if matches else None
+
+
+def _wp_slot_date_mismatch(request, values, business_date, baseline_date):
+    for roles, expected, extra_key, date_key in (
+        (("report_file", "tdc_report_file"), business_date, "tdc_business_date", "businessDate"),
+        (("baseline_file", "tdc_baseline_file"), baseline_date, "tdc_baseline_date", "baselineDate"),
+    ):
+        declarations = [values.get(extra_key)]
+        for role in roles:
+            entry = _snapshot_binding(request, role) or {}
+            declarations.extend(entry.get(key) for key in (date_key, "dataDate", "declaredDate", extra_key.removeprefix("tdc_")))
+        for declared in declarations:
+            if declared is None or declared == "":
+                continue
+            if expected is None or declared != expected.isoformat():
+                return True
+    return False
 
 
 def _run_wp_extract(argv: list[str]) -> int:
@@ -2280,14 +2582,36 @@ def _run_wp_extract(argv: list[str]) -> int:
         run_id = _require_run_id(request)
         report_snap = _snapshot_for_role(request, "report_file")
         base_snap = _snapshot_for_role(request, "baseline_file")
+        tdc_snap = _snapshot_for_role(request, "tdc_report_file")
+        tdc_base_snap = _snapshot_for_role(request, "tdc_baseline_file")
+        tdc_project_raw = vals.get("tdc_project")
+        has_tdc_project = tdc_project_raw not in (None, "")
+        has_tdc_slots = bool(tdc_snap or tdc_base_snap or has_tdc_project)
+        config_dir = vals.get("config_dir")
+        has_config = config_dir not in (None, "")
+        if has_tdc_slots and (not report_snap or not tdc_snap or mode not in ("auto", "file")):
+            raise invalid("binding_conflict")
+        if has_tdc_slots and (bool(base_snap) != bool(tdc_base_snap)):
+            raise invalid("baseline_pair_required")
+        offline_options = None
+        if has_tdc_slots:
+            offline_options = {
+                "tdc_input": tdc_snap,
+                "tdc_baseline": tdc_base_snap,
+                "tdc_project": sign_project_text(tdc_project_raw) if has_tdc_project else None,
+            }
         conclusions_snap = _snapshot_for_role(request, "conclusions_file")
         if mode == "auto":
             mode = "file" if report_snap else "archive"
         if mode not in ("fixture", "file", "archive"):
             raise invalid("invalid_data_source_mode")
+        if has_config and (mode != "file" or data_root or ws_project):
+            raise invalid("binding_conflict")
         if conclusions_snap and mode != "file":
             raise invalid("artifact_options")
         if (base_snap or base_date_raw) and mode != "file":
+            raise invalid("binding_conflict")
+        if has_tdc_slots and (data_root or ws_project or not bdate_raw):
             raise invalid("binding_conflict")
 
         if mode == "fixture" and project_raw in (None, ""):
@@ -2307,11 +2631,13 @@ def _run_wp_extract(argv: list[str]) -> int:
         if base_snap:
             if not base_date_raw:
                 raise invalid("baseline_pair_required")
-            b_date = _date(base_date_raw)
+            b_date = _baseline_day(base_date_raw, "2.0" if has_tdc_slots or has_config else "1.0")
             if b_date >= bdate:
                 raise invalid("invalid_baseline_date")
         elif base_date_raw:
             raise invalid("baseline_pair_required")
+        if has_tdc_slots:
+            offline_options["date_mismatch"] = _wp_slot_date_mismatch(request, vals, bdate, b_date)
 
         from .contract import Report, Request, Root
 
@@ -2339,10 +2665,23 @@ def _run_wp_extract(argv: list[str]) -> int:
         elif mode == "file":
             if not report_snap:
                 raise invalid("input_unavailable")
+            config = None
+            if has_config:
+                aipro_settings.protect_write_path(config_dir, res_path)
+                if "--host-result" in argv:
+                    index = argv.index("--host-result") + 1
+                    if index >= len(argv):
+                        raise invalid()
+                    aipro_settings.protect_write_path(config_dir, argv[index])
+                config = aipro_settings.load_config(config_dir, out_dir=Path(candidate_dir))
+                if offline_options is None:
+                    offline_options = {}
             raw, scope = _compose_from_files(
                 params, report_snap, base_snap,
                 conclusions_file=conclusions_snap,
                 workspace_relative=False,
+                offline_options=offline_options,
+                config=config,
             )
         else:
             data_source = resolve_data_source(root)
@@ -2352,7 +2691,7 @@ def _run_wp_extract(argv: list[str]) -> int:
                 lambda tx: read_report(tx, project, bdate),
             )
 
-        reply, thresholds = project_sign_report(raw, scope, req_obj)
+        reply, thresholds = _project_aipro_sign_report(raw, scope, req_obj)
         if producer_state == "unverified_portable":
             reply["meta"]["warnings"].append("producer_unverified")
         summary_counts = _compute_summary_counts(reply["data"], reply["meta"], raw)
@@ -2364,7 +2703,7 @@ def _run_wp_extract(argv: list[str]) -> int:
         )
         full_owner_groups, _ = build_full_owner_groups(raw.get("flows", []), thresholds)
         sign_doc = {
-            "schemaVersion": "1.0",
+            "schemaVersion": reply["schemaVersion"],
             "stage": "extract-sign",
             "role": "sign_report",
             "runId": run_id,
@@ -2430,7 +2769,11 @@ def _run_wp_extract(argv: list[str]) -> int:
                 "owner_groups": summary_counts["ownerGroupsTotal"],
             },
         }
-        Path(res_path).write_text(json.dumps(wp_result, ensure_ascii=False), encoding="utf-8")
+        try:
+            with Path(res_path).open("x" if has_config else "w", encoding="utf-8") as stream:
+                json.dump(wp_result, stream, ensure_ascii=False)
+        except FileExistsError:
+            raise invalid("output_exists") from None
         return 0
     except LookupError:
         sys.stderr.write(f"{IDC_INPUT_ERROR}scope_absent\n")
@@ -2568,7 +2911,8 @@ def _verify_sign_report_doc(
     req_run_id = _require_run_id(request)
     if not isinstance(sign_doc, dict):
         raise Failure("blocked", "sign_report_unverified")
-    if sign_doc.get("schemaVersion") != "1.0":
+    version = sign_doc.get("schemaVersion")
+    if version not in ("1.0", "2.0"):
         raise Failure("blocked", "sign_report_unverified")
     if sign_doc.get("stage") != "extract-sign" or sign_doc.get("role") != "sign_report":
         raise Failure("blocked", "sign_report_unverified")
@@ -2588,7 +2932,10 @@ def _verify_sign_report_doc(
     if not isinstance(expected_digest, str) or not _SHA256_RE.fullmatch(expected_digest):
         raise Failure("blocked", "sign_report_unverified")
     payload = {key: val for key, val in sign_doc.items() if key != "integrity"}
-    if payload.keys() not in (_SIGN_PAYLOAD_FIELDS_R6, _SIGN_PAYLOAD_FIELDS_R7):
+    allowed_fields = (_SIGN_PAYLOAD_FIELDS_R7,) if version == "2.0" else (
+        _SIGN_PAYLOAD_FIELDS_R6, _SIGN_PAYLOAD_FIELDS_R7,
+    )
+    if payload.keys() not in allowed_fields:
         raise Failure("blocked", "sign_report_unverified")
     try:
         digest = _canonical_sha256(payload)
@@ -2608,6 +2955,15 @@ def _verify_sign_report_doc(
     summary = data.get("summary")
     if not isinstance(summary, dict) or not isinstance(summary.get("total"), dict):
         raise Failure("blocked", "sign_report_unverified")
+    if version == "2.0":
+        provenance = data.get("provenance")
+        counts = provenance.get("sourceCounts") if isinstance(provenance, dict) else None
+        if (
+            not isinstance(counts, dict) or counts.keys() != aipro_dual.ROLES_SET
+            or any(type(count) is not int or count < 0 for count in counts.values())
+            or sum(counts.values()) != summary["total"].get("flows")
+        ):
+            raise Failure("blocked", "sign_report_unverified")
     if not isinstance(data.get("ownerGroups"), list):
         raise Failure("blocked", "sign_report_unverified")
     thresholds, urgent_items = sign_doc["thresholds"], sign_doc["urgentItems"]
@@ -2618,7 +2974,18 @@ def _verify_sign_report_doc(
         or any(not isinstance(item, dict) for item in urgent_items)
     ):
         raise Failure("blocked", "sign_report_unverified")
-    _date(str(data.get("businessDate") or ""))
+    try:
+        business_day = _date(str(data.get("businessDate") or ""))
+    except Failure:
+        if version == "2.0":
+            raise Failure("blocked", "sign_report_unverified") from None
+        raise
+    if version == "2.0" and (
+        sign_doc["source"] != "txt" or meta.get("source") != "txt"
+        or not aipro_dual.valid_evidence(data.get("provenance"), business_day)
+        or data["provenance"]["projectBinding"]["canonical"] != data.get("project")
+    ):
+        raise Failure("blocked", "sign_report_unverified")
 
     raw_counts = sign_doc.get("summaryCounts")
     computed = _compute_summary_counts(data, meta)
@@ -2773,12 +3140,41 @@ def _run_wp_render(argv: list[str]) -> int:
         return 70
 
 
+def _run_config_op(argv: list[str]) -> int:
+    if argv:
+        return EXIT["invalid_request"]
+    try:
+        request = aipro_settings.decode_json(sys.stdin.buffer.read(aipro_settings.MAX_BYTES + 1))
+        result_doc = aipro_settings.config_operation(request)
+        code = 0
+    except Failure as failure:
+        result_doc = _config_op_error(failure.code, isinstance(failure, aipro_settings.ConfigConflict))
+        code = EXIT[failure.status]
+    except (ValueError, RecursionError):
+        result_doc = _config_op_error("config_invalid")
+        code = EXIT["invalid_request"]
+    if isinstance(result_doc, bytes):
+        sys.stdout.buffer.write(result_doc)
+    else:
+        sys.stdout.buffer.write(json.dumps(result_doc, ensure_ascii=False).encode("utf-8") + b"\n")
+    return code
+
+
+def _config_op_error(code, conflict=False):
+    return {
+        "previewDigest": None, "nextSettings": None, "diffSummary": {},
+        "conflicts": [{"code": "duplicate_primary_key"}] if conflict else [], "errors": [{"code": code}],
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "wp-extract":
         return _run_wp_extract(args[1:])
     if args and args[0] == "wp-render":
         return _run_wp_render(args[1:])
+    if args and args[0] == "config-op":
+        return _run_config_op(args[1:])
     return _run_cli_submode(args)
 
 

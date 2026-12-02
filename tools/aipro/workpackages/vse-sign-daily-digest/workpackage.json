@@ -2,7 +2,7 @@
   "$schema": "workpackage.schema.json",
   "id": "vse-sign-daily-digest",
   "name": "3D数模签署日报与催办汇总",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "使用内嵌 VSE 确定性业务内核处理 3D 数模签署报表（本地 .txt / .xlsx、本机 VSE 归档库或演示数据），产出三张 SVG 图表与精准指标后，由 AI 基于结构化台账生成催办口径，最终由 Node 落盘明文汇总 Markdown 与弹窗提醒文本。",
   "category": "研发工程",
   "icon": "📊",
@@ -24,6 +24,38 @@
       "multiple": false,
       "required": false,
       "hint": "上传用于计算每日进展的早先日期官方报表；需同时填写下方「基线日期」。"
+    },
+    {
+      "id": "tdc_report_file",
+      "label": "当日 TDC 明细文件",
+      "type": "file",
+      "accept": [".txt", ".xlsx"],
+      "multiple": false,
+      "required": false,
+      "hint": "填写后启用双源合并。主文件必须是 iBOM 明细，并填写业务日期。"
+    },
+    {
+      "id": "tdc_baseline_file",
+      "label": "TDC 基线明细文件",
+      "type": "file",
+      "accept": [".txt", ".xlsx"],
+      "multiple": false,
+      "required": false,
+      "hint": "双源对比须同时上传 iBOM 和 TDC 基线，并填写共同的基线日期。"
+    },
+    {
+      "id": "tdc_project",
+      "label": "TDC 项目/车型名称",
+      "type": "text",
+      "required": false,
+      "hint": "TDC 名称不同时填写报表中的完整名称。留空沿用项目代号。"
+    },
+    {
+      "id": "config_dir",
+      "label": "本地只读配置目录",
+      "type": "text",
+      "required": false,
+      "hint": "仅用于离线文件。填写包含 settings.json 的绝对本地目录。"
     },
     {
       "id": "conclusions_file",

@@ -17,9 +17,11 @@ import sys
 import tempfile
 import zipfile
 from datetime import date, datetime, timezone
+from html import unescape
 from pathlib import Path
 from typing import Iterable, Sequence
-from xml.sax.saxutils import escape, unescape
+from xml.etree import ElementTree
+from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -51,11 +53,14 @@ CORE_DATA_FILES = (
     "core/report_headers.json",
     "schemas/agent_cli_v1.schema.json",
     "schemas/agent_cli_aipro_v1.schema.json",
+    "schemas/agent_cli_aipro_v2.schema.json",
 )
 SERVICE_MODULES = (
     "services/agent_cli/__init__.py",
     "services/agent_cli/__main__.py",
     "services/agent_cli/aipro.py",
+    "services/agent_cli/aipro_dual.py",
+    "services/agent_cli/aipro_settings.py",
     "services/agent_cli/artifacts.py",
     "services/agent_cli/charts.py",
     "services/agent_cli/contract.py",
@@ -254,7 +259,17 @@ def _stage_vse_core(vse_core_dir: Path, repo: Path = ROOT, *, sanitized: bool = 
 def _decode_scan_text(raw: bytes) -> str:
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="replace")
-    return raw.decode("utf-8-sig", errors="replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
+def _verify_no_runtime_state(root: Path, files: Sequence[Path]) -> None:
+    for path in files:
+        *parents, name = (part.casefold() for part in path.relative_to(root).parts)
+        if name in {"settings.json", "confirmed.json"} or {"decisions", "backups"}.intersection(parents):
+            raise RuntimeError("sanitized bundle check failed (forbidden_runtime_state): package member redacted")
 
 
 def _scan_text_for_leaks(
@@ -264,9 +279,9 @@ def _scan_text_for_leaks(
     real_roster_lines: Sequence[str],
     real_roster_names: Sequence[str] = (),
 ) -> None:
-    for token in _SANITIZED_FORBIDDEN_TOKENS:
-        if token in text:
-            raise RuntimeError(f"sanitized bundle check failed (forbidden_token): {rel}")
+    folded = text.casefold()
+    if any(token.casefold() in folded for token in _SANITIZED_FORBIDDEN_TOKENS):
+        raise RuntimeError(f"sanitized bundle check failed (forbidden_token): {rel}")
     for person in real_personnel:
         if person and person in text:
             raise RuntimeError(f"sanitized bundle check failed (seed_personnel): {rel}")
@@ -280,6 +295,8 @@ def _scan_text_for_leaks(
 
 def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
     """Fail closed if any real roster record, personnel metadata, or real model/domain leaks into a sanitized bundle."""
+    files = sorted(path for path in bundle_root.rglob("*") if path.is_file())
+    _verify_no_runtime_state(bundle_root, files)
     orig_seeds = repo / "plugins" / "sign_daily" / "seeds"
     real_roster_lines = [
         line.strip()
@@ -300,11 +317,10 @@ def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
             if str(entry).strip()
         ],
     ]
-    text_suffixes = (".py", ".json", ".md", ".mjs", ".csv", ".txt", ".ps1", ".xml", ".svg")
-    for path in sorted(bundle_root.rglob("*")):
-        if not path.is_file():
-            continue
+    text_suffixes = {".py", ".json", ".md", ".mjs", ".csv", ".txt", ".ps1", ".xml", ".svg", ".bat"}
+    for path in files:
         rel = path.relative_to(bundle_root).as_posix()
+        _scan_text_for_leaks(rel, "package member redacted", real_personnel, real_roster_lines, real_roster_names)
         raw = path.read_bytes()
         if path.name == "roster.csv":
             if raw != _SANITIZED_ROSTER_CSV:
@@ -317,25 +333,30 @@ def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
             try:
                 with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                     for member in sorted(zf.namelist()):
+                        _scan_text_for_leaks(
+                            member, f"{rel}!member redacted", real_personnel, real_roster_lines, real_roster_names,
+                        )
                         if not member.lower().endswith(".xml"):
                             continue
                         xml_text = _decode_scan_text(zf.read(member))
+                        location = f"{rel}!{member}"
                         _scan_text_for_leaks(
-                            xml_text, f"{rel}!{member}", real_personnel, real_roster_lines, real_roster_names,
+                            unescape(xml_text), location, real_personnel, real_roster_lines, real_roster_names,
                         )
-                        unescaped = unescape(xml_text)
-                        if unescaped != xml_text:
-                            _scan_text_for_leaks(
-                                unescaped, f"{rel}!{member}", real_personnel, real_roster_lines, real_roster_names,
-                            )
-            except zipfile.BadZipFile:
+                        for element in ElementTree.fromstring(xml_text).iter():
+                            if element.tag.rsplit("}", 1)[-1] in {"si", "is"}:
+                                _scan_text_for_leaks(
+                                    "".join(element.itertext()), location, real_personnel,
+                                    real_roster_lines, real_roster_names,
+                                )
+            except (zipfile.BadZipFile, ElementTree.ParseError):
                 raise RuntimeError(f"sanitized bundle check failed (unreadable_xlsx): {rel}") from None
             continue
-        if suffix not in text_suffixes:
+        is_sample = path.relative_to(bundle_root).parts[0].casefold() == "samples"
+        if suffix not in text_suffixes and not is_sample:
             continue
         text = _decode_scan_text(raw)
-        check_names = real_roster_names if (suffix in (".csv", ".txt") or rel.startswith("samples/")) else ()
-        _scan_text_for_leaks(text, rel, real_personnel, real_roster_lines, check_names)
+        _scan_text_for_leaks(text, rel, real_personnel, real_roster_lines, real_roster_names)
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -710,6 +731,29 @@ def _generate_synthetic_samples(samples_dir: Path, repo: Path) -> None:
     _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_realistic_d2.xlsx", ibom_headers, d2_rows)
     _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_wrong_proj.xlsx", ibom_headers, wrong_proj_rows)
 
+    # Mirror the iBOM order's roles and pending signers, with TDC's authoritative counts.
+    tdc_project = "DEMO-TDC-OLD"
+    tdc_unique = {
+        "实例号": "DEMO-TDC-02", "流水单号": "DEMO-TDC-IN-FLIGHT", "零件号": "DEMO-TDC-P02",
+        "零件名称": "演示普通支架", "项目/车型": tdc_project, "状态": "审批中", "申请日期": "2026-11-23",
+        "车身": "演示甲02(未签)", "待审批人员": "演示甲02",
+        "应签人数": 1, "已签人数": 0, "未签人数": 1, "签署率": "0%",
+    }
+    for day, ibom_overlap in ((1, d1_rows[0]), (2, d2_rows[0])):
+        signed = ibom_overlap["已签人数"]
+        overlap = {
+            **ibom_overlap, "实例号": "DEMO-TDC-01", "项目/车型": tdc_project,
+            "状态": "已完成" if signed else "审批中", "未签人数": 1 - signed, "签署率": f"{signed * 100}%",
+        }
+        records = [overlap, tdc_unique]
+        if day == 2:
+            records.append({
+                **tdc_unique, "实例号": "DEMO-TDC-03", "流水单号": "DEMO-TDC-COMPLETE", "零件号": "DEMO-TDC-P03",
+                "状态": "已完成", "车身": "演示甲03", "待审批人员": "",
+                "已签人数": 1, "未签人数": 0, "签署率": "100%",
+            })
+        _write_plain_xlsx(samples_dir / f"demo_sign_report_tdc_realistic_d{day}.xlsx", tdc_headers, records)
+
     # 4) WorkPackage sample nudge plan.
     _copy_exact(
         repo / "tools" / "aipro" / "workpackages" / "vse-sign-daily-digest" / "examples" / "nudge_plan.sample.json",
@@ -773,6 +817,8 @@ def build_all(out_dir: Path = DEFAULT_OUT, repo: Path = ROOT, *, sanitized: bool
 
         if sanitized:
             verify_sanitized_bundle(staging_root, repo=repo)
+        else:
+            _verify_no_runtime_state(staging_root, [path for path in staging_root.rglob("*") if path.is_file()])
 
         _write_sha256sums(staging_root)
 
@@ -818,19 +864,16 @@ def build_deploy_bundle(zip_path: Path, repo: Path = ROOT, *, sanitized: bool = 
             else:
                 _copy_exact(src_doc, dst_doc)
 
-        _copy_exact(repo / "tools" / "aipro" / "run_prod_smoke.ps1", staging_root / "run_prod_smoke.ps1")
-        _copy_exact(
-            repo / "tools" / "aipro" / "verify_ibom_connector_xlsx.mjs",
-            staging_root / "verify_ibom_connector_xlsx.mjs",
-        )
-        _copy_exact(
-            repo / "schemas" / "agent_cli_aipro_v1.schema.json",
-            staging_root / "schemas" / "agent_cli_aipro_v1.schema.json",
-        )
+        for name in ("run_prod_smoke.ps1", "verify_ibom_connector_xlsx.mjs", "vse_local.mjs", "手操出日报.bat"):
+            _copy_exact(repo / "tools" / "aipro" / name, staging_root / name)
+        for name in ("agent_cli_aipro_v1.schema.json", "agent_cli_aipro_v2.schema.json"):
+            _copy_exact(repo / "schemas" / name, staging_root / "schemas" / name)
         _generate_synthetic_samples(staging_root / "samples", repo)
 
         if sanitized:
             verify_sanitized_bundle(staging_root, repo=repo)
+        else:
+            _verify_no_runtime_state(staging_root, [path for path in staging_root.rglob("*") if path.is_file()])
 
         _write_sha256sums(staging_root)
 

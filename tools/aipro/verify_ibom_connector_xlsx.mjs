@@ -7,10 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 function parseArgs(argv) {
-  const opts = { file: '', smartQueryTotal: null, pythonExe: '', allowSystemPython: false, jsonOnly: false };
+  const opts = {
+    file: '', smartQueryTotal: null, pythonExe: '', allowSystemPython: false, jsonOnly: false,
+    expectedVariant: 'ibom',
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--file' && i + 1 < argv.length) opts.file = argv[++i];
+    else if (arg === '--expected-variant') opts.expectedVariant = argv[++i];
     else if (arg === '--smart-query-total' && i + 1 < argv.length) opts.smartQueryTotal = Number(argv[++i]);
     else if (arg === '--python' && i + 1 < argv.length) opts.pythonExe = argv[++i];
     else if (arg === '--allow-system-python') opts.allowSystemPython = true;
@@ -42,8 +46,8 @@ import json
 import sys
 import zipfile
 from pathlib import Path
+from services.agent_cli.aipro_dual import numeric_status_counts, parse_export
 from services.agent_cli.paths import check_local, read_file
-from services.agent_cli.sign_modules import leaf
 
 limit = 15 * 1024 * 1024
 try:
@@ -56,17 +60,17 @@ try:
             raise ValueError()
         if archive.testzip() is not None:
             raise ValueError()
-    importer = leaf("importer")
-    rows = importer._rows_from_bytes(data, "report.xlsx")
-    if not rows:
-        raise ValueError()
+    variant, rows = parse_export(data, ".xlsx", 5000)
     serials = {str(r.get("流水单号") or "").strip() for r in rows}
     serials.discard("")
-    variant = rows[0].get("_sourceSystem", "tdc")
     expected = int(sys.argv[2]) if sys.argv[2] else None
+    expected_variant = sys.argv[3]
+    numeric_rows, numeric_flows = numeric_status_counts(rows)
     error = None
-    if variant != "ibom":
-        error = "not_ibom_variant"
+    if variant != expected_variant:
+        error = f"not_{expected_variant}_variant"
+    elif numeric_rows:
+        error = "status_code_unmapped"
     elif not serials:
         error = "no_serial_rows"
     elif expected is not None and expected != len(serials):
@@ -76,6 +80,8 @@ try:
         sourceVariant=variant,
         columns=47,
         rows=len(rows),
+        numericStatusRows=numeric_rows,
+        numericStatusFlows=numeric_flows,
         distinctNonEmptySerialCount=len(serials),
         reconciledWithUpstream=bool(ok and expected is not None),
         bytes=len(data),
@@ -87,7 +93,7 @@ try:
     if error is not None:
         payload["error"] = error
     print(json.dumps(payload))
-    sys.exit(0 if ok else 21)
+    sys.exit(0 if ok else 13 if error == "status_code_unmapped" else 21)
 except Exception:
     print(json.dumps(dict(ok=False, error="invalid_or_protected_workbook")))
     sys.exit(21)
@@ -96,18 +102,20 @@ except Exception:
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help || !opts.file) {
-    console.log('node verify_ibom_connector_xlsx.mjs --file <xlsx> [--smart-query-total N] [--python <python>] [--json]');
+    console.log('node verify_ibom_connector_xlsx.mjs --file <xlsx> [--expected-variant ibom|tdc] ' +
+      '[--smart-query-total N] [--python <python>] [--json]');
     return opts.help ? 0 : 21;
   }
   if (opts.smartQueryTotal !== null && (!Number.isSafeInteger(opts.smartQueryTotal) || opts.smartQueryTotal < 0)) return 21;
+  if (!['ibom', 'tdc'].includes(opts.expectedVariant)) return 21;
   if (opts.pythonExe) process.env.IDC_AI_MANAGED_PYTHON = opts.pythonExe;
   if (opts.allowSystemPython) process.env.VSE_AIPRO_ALLOW_SYSTEM_PYTHON = '1';
   const { runtimePath, vseCoreDir } = resolveRuntimeAndCore();
   const runtime = await import(pathToFileURL(runtimePath).href);
   const child = spawnSync(runtime.resolveManagedPython(), [
-    '-B', '-P', '-', path.resolve(opts.file), String(opts.smartQueryTotal ?? ''),
+    '-B', '-P', '-', path.resolve(opts.file), String(opts.smartQueryTotal ?? ''), opts.expectedVariant,
   ], { input: PY_INSPECTOR, env: runtime.buildIsolatedPythonEnv(vseCoreDir), encoding: 'utf8', timeout: 30000 });
-  if (child.error || ![0, 21].includes(child.status)) return 70;
+  if (child.error || ![0, 13, 21].includes(child.status)) return 70;
   const result = JSON.parse(child.stdout);
   console.log(JSON.stringify(result, null, opts.jsonOnly ? 2 : undefined));
   return child.status;

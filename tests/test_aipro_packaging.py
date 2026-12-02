@@ -1787,8 +1787,10 @@ syncBuiltinESMExports();
             "fallback": str(python_fallback / "python.exe"),
             "payload": json.dumps(pyout, ensure_ascii=False) if pyout is not None else raw,
         }), encoding="utf-8")
+        request_command = (pyout or {}).get("command")
+        cli_args = request_command.split(".") if isinstance(request_command, str) else []
         proc = subprocess.run(
-            [_node_exe(), "--import", preload.as_uri(), str(script)],
+            [_node_exe(), "--import", preload.as_uri(), str(script), *cli_args],
             cwd=work, env=case_env, capture_output=True, timeout=30,
         )
         assert proc.returncode == expected_exit, (mode, proc.stdout, proc.stderr)
@@ -1988,18 +1990,18 @@ def test_workpackage_archive_reminds_before_pagination_with_actual_thresholds(tm
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1 production smoke")
 def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_path):
-    from tools.build_aipro_pkgs import _generate_synthetic_samples
+    from tools.build_aipro_pkgs import build_deploy_bundle
 
     powershell = shutil.which("powershell.exe")
     if not powershell:
         pytest.skip("Windows PowerShell 5.1 is unavailable")
     pil = pytest.importorskip("PIL")
-    root = build_all(tmp_path / "smoke bundle with spaces", repo=ROOT)
+    bundle_zip, _ = build_deploy_bundle(tmp_path / "smoke bundle.zip", repo=ROOT)
+    root = tmp_path / "smoke bundle with spaces"
+    with zipfile.ZipFile(bundle_zip) as bundle:
+        bundle.extractall(root)
     smoke = root / "run_prod_smoke.ps1"
-    shutil.copyfile(ROOT / "tools/aipro/run_prod_smoke.ps1", smoke)
-    shutil.copyfile(ROOT / "tools/aipro/verify_ibom_connector_xlsx.mjs", root / "verify_ibom_connector_xlsx.mjs")
     samples = root / "samples"
-    _generate_synthetic_samples(samples, ROOT)
     inputs = tmp_path / "user workbook directory"
     inputs.mkdir()
     workbook = inputs / "real input with spaces.xlsx"
@@ -2011,6 +2013,8 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
     before = workbook.read_bytes()
 
     env = _isolated_env(tmp_path, extra_site=Path(pil.__file__).resolve().parents[1])
+    env.pop("IDC_AI_MANAGED_NODE", None)
+    env.pop("IDC_AI_MANAGED_PYTHON", None)
     args = [
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(smoke),
         "-NodeExe", _node_exe(), "-PythonExe", sys.executable, "-TestEncryptedXlsx", str(workbook),
@@ -2018,7 +2022,8 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
 
     def run_smoke(environment):
         proc = subprocess.run(args, cwd=root, env=environment, capture_output=True, timeout=90)
-        reports = sorted((root / ".prod-smoke-out").glob("run-*/smoke-report.txt"), key=lambda p: p.stat().st_mtime_ns)
+        out_base = root.with_name(f"{root.name}.prod-smoke-out")
+        reports = sorted(out_base.glob("run-*/smoke-report.txt"), key=lambda p: p.stat().st_mtime_ns)
         assert reports, proc.stderr.decode("utf-8", errors="replace")
         return proc.returncode, reports[-1].read_text(encoding="utf-8")
 
@@ -2028,7 +2033,9 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
         "PASS [C1-2a]", "PASS [C1-4a]", "PASS [C1-4a-ibom]",
         "PASS [C1-4a-ibom-inspect]", "PASS [C1-4a-ibom-verify]",
         "PASS [C1-4a-r7-realshape]", "PASS [C1-4b-block]",
-        "SKIP [C1-4c]", "必测检查项统计：", "可选环境项统计：",
+        "PASS [C1-4a-tdc-verify]", "PASS [C1-4a-r8-dual]", "PASS [C1-4a-r8-config]",
+        "PASS [C1-4a-r8-local]", "PASS [C1-4a-r8-tmp]",
+        "SKIP [C1-4c]", "SKIP [C1-4d]", "必测检查项统计：PASS=19, FAIL=0", "可选环境项统计：",
     ):
         assert status in report, (status, report)
 
@@ -3018,7 +3025,7 @@ def test_wave3_node_manifest_mismatch_and_stdout_cap_block_publish(tmp_path):
                   "stdoutLine": json.dumps(bad_env) + "\n", "targetDir": "out-mm", "files": [base_file]},
     }), encoding="utf-8")
     p1 = subprocess.run(
-        [_node_exe(), "--import", preload.as_uri(), str(runner), "capabilities"],
+        [_node_exe(), "--import", preload.as_uri(), str(runner), "sign-daily", "show"],
         cwd=work, env={**env, "MISMATCH_CASE": str(case_file)}, capture_output=True, timeout=20,
     )
     assert p1.returncode == 70 and json.loads(p1.stdout)["error"]["code"] == "empty_pyout"
@@ -3032,7 +3039,7 @@ def test_wave3_node_manifest_mismatch_and_stdout_cap_block_publish(tmp_path):
                   "stdoutLine": json.dumps(big_env) + "\n", "targetDir": None, "files": []},
     }), encoding="utf-8")
     p2 = subprocess.run(
-        [_node_exe(), "--import", preload.as_uri(), str(runner), "capabilities"],
+        [_node_exe(), "--import", preload.as_uri(), str(runner), "sign-daily", "show"],
         cwd=work, env={**env, "MISMATCH_CASE": str(case_file)}, capture_output=True, timeout=20,
     )
     assert p2.returncode == 70 and json.loads(p2.stdout)["error"]["code"] == "empty_pyout"
@@ -3105,6 +3112,39 @@ def test_wave4_sanitized_scanner_catches_deep_leaks_without_echoing_values(tmp_p
         assert person not in str(exc4.value)
 
 
+def test_r8_sanitized_scanner_covers_bat_gbk_and_blocks_runtime_state(tmp_path):
+    from tools.build_aipro_pkgs import verify_sanitized_bundle
+
+    roster = (ROOT / "plugins/sign_daily/seeds/roster.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
+    assert len(roster) == 784
+    seed_meta = json.loads((ROOT / "plugins/sign_daily/seeds/seed.json").read_text(encoding="utf-8-sig"))
+    metadata_names = {
+        *seed_meta["roster"]["added"],
+        *(entry.split("：", 1)[0].strip() for entry in seed_meta["roster"]["corrections"]),
+    }
+    tail_names = (line.split(",", 1)[0].strip() for line in reversed(roster))
+    last_name = next(name for name in tail_names if not any(person in name for person in metadata_names))
+    leak_cases = (
+        ("script.BAT", b"@echo F620S\n", "forbidden_token", "F620S"),
+        ("notes.csv", f"负责人\n{last_name}\n".encode("gbk"), "roster_name", last_name),
+        ("note.md", last_name.encode("utf-8"), "roster_name", last_name),
+        ("samples/demo.dat", f"负责人\n{last_name}\n".encode("utf-8"), "roster_name", last_name),
+        (f"{last_name}.txt", b"demo", "roster_name", last_name),
+        (f"nested/{last_name}/Settings.JSON", b"{}", "forbidden_runtime_state", last_name),
+        ("nested/run/Decisions/demo.json", b"{}", "forbidden_runtime_state", "demo"),
+        ("nested/Backups/settings/0.json", b"{}", "forbidden_runtime_state", "0.json"),
+        ("nested/Confirmed.JSON", b"{}", "forbidden_runtime_state", "Confirmed.JSON"),
+    )
+    for idx, (rel, raw, category, leaked) in enumerate(leak_cases):
+        bundle = tmp_path / str(idx)
+        path = bundle / rel
+        path.parent.mkdir(parents=True)
+        path.write_bytes(raw)
+        with pytest.raises(RuntimeError, match=rf"sanitized bundle check failed \({category}\)") as exc:
+            verify_sanitized_bundle(bundle, repo=ROOT)
+        assert leaked not in str(exc.value)
+
+
 def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
     from tools.build_aipro_pkgs import (
         _SANITIZED_ROSTER_CSV,
@@ -3121,11 +3161,12 @@ def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
             if not line.strip():
                 continue
             digest, rel = line.split("  ", 1)
+            assert rel not in declared
             declared[rel] = digest
         actual_files = {
             p.relative_to(root).as_posix()
             for p in root.rglob("*")
-            if p.is_file() and p.name != "SHA256SUMS.txt"
+            if p.is_file() and p != manifest_path
         }
         assert set(declared.keys()) == actual_files
         for rel, expected_sha in declared.items():
@@ -3133,10 +3174,11 @@ def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
             assert actual_sha == expected_sha, rel
         return actual_files
 
-    prod_zip, prod_sha = build_deploy_bundle(tmp_path / "prod-r7.zip", repo=ROOT, sanitized=False)
-    san_zip, san_sha = build_deploy_bundle(tmp_path / "san-r7.zip", repo=ROOT, sanitized=True)
-    assert (tmp_path / "prod-r7.zip.sha256").read_text(encoding="utf-8").startswith(prod_sha)
-    assert (tmp_path / "san-r7.zip.sha256").read_text(encoding="utf-8").startswith(san_sha)
+    prod_zip, prod_sha = build_deploy_bundle(tmp_path / "prod-r8.zip", repo=ROOT, sanitized=False)
+    san_zip, san_sha = build_deploy_bundle(tmp_path / "san-r8.zip", repo=ROOT, sanitized=True)
+    for bundle_zip, digest in ((prod_zip, prod_sha), (san_zip, san_sha)):
+        assert hashlib.sha256(bundle_zip.read_bytes()).hexdigest() == digest
+        assert bundle_zip.with_suffix(".zip.sha256").read_text(encoding="utf-8") == f"{digest}  {bundle_zip.name}\n"
     assert prod_sha != san_sha
 
     prod_dir, san_dir = tmp_path / "unpacked_prod", tmp_path / "unpacked_san"
@@ -3153,13 +3195,18 @@ def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
         "01_完整生产验收规范.md",
         "run_prod_smoke.ps1",
         "verify_ibom_connector_xlsx.mjs",
+        "vse_local.mjs",
+        "手操出日报.bat",
         "schemas/agent_cli_aipro_v1.schema.json",
+        "schemas/agent_cli_aipro_v2.schema.json",
         "samples/demo_sign_report_utf16.txt",
         "samples/demo_sign_report_plain.xlsx",
         "samples/demo_sign_report_ibom_plain.xlsx",
         "samples/demo_sign_report_ibom_realistic_d1.xlsx",
         "samples/demo_sign_report_ibom_realistic_d2.xlsx",
         "samples/demo_sign_report_ibom_wrong_proj.xlsx",
+        "samples/demo_sign_report_tdc_realistic_d1.xlsx",
+        "samples/demo_sign_report_tdc_realistic_d2.xlsx",
         "samples/nudge_plan.sample.json",
     ):
         assert required in prod_files
@@ -3178,22 +3225,54 @@ def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
         assert (prod_dir / rel_seed / "roster.csv").read_bytes() == orig_roster
         assert (prod_dir / rel_seed / "seed.json").read_bytes() == orig_seed
 
+    for root in (prod_dir, san_dir):
+        assert len(list(root.rglob("vse_core"))) == len(seed_targets)
+        assert list(root.rglob("vse_local.mjs")) == [root / "vse_local.mjs"]
+        assert list(root.rglob("手操出日报.bat")) == [root / "手操出日报.bat"]
+        for rel in prod_files:
+            parts = Path(rel.lower()).parts
+            assert parts[-1] not in {"settings.json", "confirmed.json"}
+            assert not {"decisions", "backups"}.intersection(parts[:-1])
+
     if os.name == "nt" and shutil.which("powershell.exe"):
         pil = pytest.importorskip("PIL")
         env = _isolated_env(tmp_path, extra_site=Path(pil.__file__).resolve().parents[1])
-        proc = subprocess.run(
-            [
-                shutil.which("powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", str(san_dir / "run_prod_smoke.ps1"),
-                "-NodeExe", _node_exe(), "-PythonExe", sys.executable,
-                "-TestRealIbomXlsx", str(san_dir / "samples/demo_sign_report_ibom_realistic_d2.xlsx"),
-                "-RealProject", "DEMO/A [CKD], 总成", "-RealUpstreamTotal", "13",
-            ],
-            cwd=san_dir, env=env, capture_output=True, timeout=90,
-        )
-        reports = sorted((san_dir / ".prod-smoke-out").glob("run-*/smoke-report.txt"), key=lambda p: p.stat().st_mtime_ns)
-        assert reports, proc.stderr.decode("utf-8", errors="replace")
-        report_text = reports[-1].read_text(encoding="utf-8")
-        assert proc.returncode == 0, report_text
-        for expected_tag in ("PASS [C1-4a-r7-realshape]", "PASS [C1-4c-verify]", "PASS [C1-4c-inspect]"):
-            assert expected_tag in report_text, report_text
+        for root in (prod_dir, san_dir):
+            samples = root / "samples"
+            proc = subprocess.run(
+                [
+                    shutil.which("powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(root / "run_prod_smoke.ps1"),
+                    "-NodeExe", _node_exe(), "-PythonExe", sys.executable,
+                    "-TestRealIbomXlsx", str(samples / "demo_sign_report_ibom_realistic_d2.xlsx"),
+                    "-RealProject", "DEMO/A [CKD], 总成", "-RealUpstreamTotal", "13",
+                    "-TestRealTdcXlsx", str(samples / "demo_sign_report_tdc_realistic_d2.xlsx"),
+                    "-RealTdcUpstreamTotal", "3",
+                ],
+                cwd=root, env=env, capture_output=True, timeout=90,
+            )
+            reports = list(root.with_name(f"{root.name}.prod-smoke-out").glob("run-*/smoke-report.txt"))
+            assert len(reports) == 1, proc.stderr.decode("utf-8", errors="replace")
+            report_text = reports[0].read_text(encoding="utf-8")
+            assert proc.returncode == 0, report_text
+            for tag in (
+                "C1-4a-r7-realshape", "C1-4a-tdc-verify", "C1-4a-r8-dual", "C1-4a-r8-config",
+                "C1-4a-r8-local", "C1-4a-r8-tmp", "C1-4c-verify", "C1-4c-inspect", "C1-4d-verify", "C1-4d-inspect",
+            ):
+                assert f"PASS [{tag}]" in report_text, report_text
+            assert "必测检查项统计：PASS=19, FAIL=0" in report_text
+            assert "DEMO-TDC-OLD" not in report_text and "DEMO-TDC-IN-FLIGHT" not in report_text
+            run_root = reports[0].parent
+            assert not list((run_root / "temp").iterdir())
+            expected = {f"{role}.{suffix}" for role in ("external", "sections", "approval") for suffix in ("svg", "png")}
+            outputs = list((run_root / "r8-local-out").iterdir())
+            assert {path.name for path in outputs} == expected | {"3D单签署进展汇总.md", "remind.txt"}
+            for path in outputs:
+                raw = path.read_bytes()
+                assert raw and not raw.startswith(ENCRYPTED_CONTAINER_SIGNATURES)
+                if path.suffix == ".png":
+                    assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+            for workbook in samples.glob("*.xlsx"):
+                assert hashlib.sha256(workbook.read_bytes()).hexdigest() in (
+                    root / "SHA256SUMS.txt"
+                ).read_text(encoding="utf-8")

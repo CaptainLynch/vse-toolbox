@@ -1,15 +1,18 @@
 // 共享受管运行时启动与安全明文落盘模块（DLP 适配，严格禁止 process.exit 跳过清理）。
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -61,6 +64,7 @@ function isRelativeTo(child, parent) {
 
 export function assertSafeDirChain(dirPath) {
   const resolved = path.resolve(dirPath);
+  assertLocalPath(resolved);
   let cur = resolved;
   let stat;
   while (true) {
@@ -214,12 +218,18 @@ export function buildIsolatedPythonEnv(vseCoreDir) {
 
 export function createPrivateTempDir(prefix = 'vse-aipro-') {
   const base = os.tmpdir();
-  const dir = mkdtempSync(path.join(base, prefix));
   // Windows TEMP can use a short name. Record the resolved identity without
   // requiring the original spelling to match it.
-  const parentStat = lstatSync(base, { bigint: true });
-  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) throw codedError('unsafe_path');
+  assertLocalPath(base);
+  for (let cur = path.resolve(base); ; cur = path.dirname(cur)) {
+    const st = lstatSync(cur, { bigint: true });
+    if (st.isSymbolicLink() || !st.isDirectory()) throw codedError('unsafe_path');
+    if (path.dirname(cur) === cur) break;
+  }
   const parentReal = realpathSync.native(base);
+  const parentStat = lstatSync(base, { bigint: true });
+  if (!matchesDirectory(base, parentStat, parentReal)) throw codedError('unsafe_path');
+  const dir = mkdtempSync(path.join(base, prefix));
   const stat = lstatSync(dir, { bigint: true });
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw codedError('unsafe_path');
   const real = realpathSync.native(dir);
@@ -269,7 +279,7 @@ export function decodeAndVerifyFile(item, allowedNames) {
   return buf;
 }
 
-function assertTargetMissing(outDir) {
+export function assertTargetMissing(outDir) {
   try {
     lstatSync(outDir, { bigint: true });
   } catch (err) {
@@ -298,7 +308,7 @@ function reverifyStaging(staging, stagingStat, stagingReal) {
   }
 }
 
-export function publishBundleDir(cwd, targetRel, files, { vseCoreDir, allowedNames, retryRuntime } = {}) {
+export function publishBundleDir(cwd, targetRel, files, { vseCoreDir, allowedNames, retryRuntime, syncFiles } = {}) {
   const {
     platform = process.platform,
     nowMs = () => performance.now(),
@@ -351,15 +361,20 @@ export function publishBundleDir(cwd, targetRel, files, { vseCoreDir, allowedNam
     if (stagingStat.isSymbolicLink() || !stagingStat.isDirectory()) throw codedError('unsafe_path');
     stagingReal = realpathSync.native(staging);
     const seen = new Set();
+    const verified = [];
     for (const item of files) {
       if (seen.has(item.fileName)) throw new Error('duplicate_artifact_name');
       seen.add(item.fileName);
       const buf = decodeAndVerifyFile(item, allowedNames);
       const dst = path.join(staging, item.fileName);
-      writeFileSync(dst, buf, { flag: 'wx' });
-      const written = readFileSync(dst);
-      if (written.length !== item.bytes || sha256(written) !== item.sha256) {
-        throw new Error('artifact_write_verify_failed');
+      if (syncFiles) {
+        writeExclusiveVerified(dst, buf, item.sha256, verified);
+      } else {
+        writeFileSync(dst, buf, { flag: 'wx' });
+        const written = readFileSync(dst);
+        if (written.length !== item.bytes || sha256(written) !== item.sha256) {
+          throw new Error('artifact_write_verify_failed');
+        }
       }
     }
     const deadlineMs = nowMs() + RENAME_BUDGET_MS;
@@ -367,6 +382,7 @@ export function publishBundleDir(cwd, targetRel, files, { vseCoreDir, allowedNam
       reverifyParent(parentDir, parentInfo);
       reverifyStaging(staging, stagingStat, stagingReal);
       assertTargetMissing(outDir);
+      for (const entry of verified) verifyFileIdentityAndDigest(entry, entry.bytes, entry.sha256);
       if (attempt > 0 && nowMs() >= deadlineMs) throw codedError('publish_failed');
       try {
         // Windows rejects a directory or junction created after the last lstat
@@ -401,7 +417,7 @@ export function publishBundleDir(cwd, targetRel, files, { vseCoreDir, allowedNam
   }
 }
 
-function assertSameDirectory(before) {
+export function assertSameDirectory(before) {
   const after = assertSafeDirChain(before.resolved);
   if (normCase(after.real) !== normCase(before.real) || !sameIdentity(before.stat, after.stat)) {
     const err = new Error('unsafe_path');
@@ -428,7 +444,7 @@ function verifyFileIdentityAndDigest(owner, expectedBytes, expectedDigest) {
 }
 
 function writeExclusiveVerified(dst, buf, digest, created) {
-  const fd = openSync(dst, 'wx');
+  const fd = openSync(dst, 'wx', 0o600);
   let owner;
   try {
     const { dev, ino } = fstatSync(fd, { bigint: true });
@@ -524,4 +540,257 @@ export function readBoundedJsonFile(filePath, maxBytes = 2 * 1024 * 1024) {
   let text = buf.toString('utf-8');
   if (text.startsWith('\uFEFF')) text = text.slice(1);
   return JSON.parse(text);
+}
+
+const REQUIRED_SIGN_FILES = new Map([
+  ...['external', 'sections', 'approval'].flatMap(role => [
+    [`${role}.svg`, [role, 'image/svg+xml']],
+    [`${role}.png`, [`${role}-png`, 'image/png']],
+  ]),
+  ['3D单签署进展汇总.md', ['summary-md', 'text/markdown']],
+  ['remind.txt', ['remind-txt', 'text/plain']],
+]);
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const MIB = 1024 * 1024;
+
+export function verifyFullSignBundle(artifacts, target, getContent, remindLimit = 700) {
+  if (!Array.isArray(artifacts) || artifacts.length !== REQUIRED_SIGN_FILES.size) throw codedError('empty_pyout');
+  let total = 0;
+  const seen = new Set();
+  return artifacts.map(artifact => {
+    const name = artifact?.relativePath?.slice(target.length + 1);
+    const spec = REQUIRED_SIGN_FILES.get(name);
+    if (!spec || artifact.relativePath !== `${target}/${name}` || seen.has(name) ||
+        artifact.kind !== spec[0] || artifact.mime !== spec[1] ||
+        !Number.isInteger(artifact.bytes) || artifact.bytes <= 0 ||
+        artifact.bytes > (spec[0] === 'summary-md' ? 2 * MIB : MIB) ||
+        !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw codedError('empty_pyout');
+    seen.add(name);
+    total += artifact.bytes;
+    if (total > 8 * MIB) throw codedError('empty_pyout');
+    const content = getContent(name, artifact.bytes);
+    if (content.length !== artifact.bytes || sha256(content) !== artifact.sha256) throw codedError('empty_pyout');
+    if (spec[1] === 'image/png') {
+      const imageOk = content.length >= 45 && content.subarray(0, 8).equals(PNG_SIGNATURE) &&
+        content.toString('ascii', 12, 16) === 'IHDR' &&
+        content.readUInt32BE(16) * content.readUInt32BE(20) > 0 &&
+        content.readUInt32BE(16) * content.readUInt32BE(20) <= 2_000_000 &&
+        content.toString('ascii', content.length - 8, content.length - 4) === 'IEND';
+      if (!imageOk) throw codedError('empty_pyout');
+    } else {
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(content);
+      if ((spec[1] === 'image/svg+xml' && !/^<svg[\s>]/.test(decoded.trimStart())) ||
+          (name === 'remind.txt' && [...decoded].length > remindLimit)) throw codedError('empty_pyout');
+    }
+    return { fileName: name, role: spec[0], mimeType: spec[1], bytes: content.length,
+      sha256: artifact.sha256, encoding: 'base64', content: content.toString('base64') };
+  });
+}
+
+export function assertLocalPath(filePath) {
+  if (!path.isAbsolute(filePath) ||
+      (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(filePath)) ||
+      filePath.startsWith('//')) throw codedError('unsafe_path');
+  const root = path.parse(filePath).root;
+  for (const part of filePath.slice(root.length).split(path.sep).filter(Boolean)) {
+    assertSafeFileName(part);
+  }
+}
+
+export function pathsOverlap(first, second) {
+  return isRelativeTo(first, second) || isRelativeTo(second, first);
+}
+
+export function ensureLocalDirectory(dirPath) {
+  try {
+    return assertSafeDirChain(dirPath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const parent = assertSafeDirChain(path.dirname(dirPath));
+  assertSafeFileName(path.basename(dirPath));
+  assertSameDirectory(parent);
+  try {
+    mkdirSync(dirPath, { mode: 0o700 });
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  }
+  assertSameDirectory(parent);
+  return assertSafeDirChain(dirPath);
+}
+
+export function readLocalFile(filePath, maxBytes, { missing = false } = {}) {
+  const resolved = path.resolve(filePath);
+  const parent = assertSafeDirChain(path.dirname(resolved));
+  assertSafeFileName(path.basename(resolved));
+  let entry;
+  try {
+    entry = lstatSync(resolved, { bigint: true });
+  } catch (err) {
+    if (missing && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!entry.isFile() || entry.isSymbolicLink() || normCase(realpathSync.native(resolved)) !== normCase(resolved)) {
+    throw codedError('unsafe_path');
+  }
+  if (entry.size > BigInt(maxBytes)) throw codedError('input_budget_exceeded');
+  const bytes = Buffer.alloc(Number(entry.size));
+  const fd = openSync(resolved, 'r');
+  try {
+    assertFileSnapshot(entry, fstatSync(fd, { bigint: true }));
+    let used = 0;
+    while (used < bytes.length) {
+      const read = readSync(fd, bytes, used, bytes.length - used, null);
+      if (!read) throw codedError('file_changed');
+      used += read;
+    }
+    assertFileSnapshot(entry, fstatSync(fd, { bigint: true }));
+  } finally {
+    closeSync(fd);
+  }
+  assertFileSnapshot(entry, lstatSync(resolved, { bigint: true }));
+  assertSameDirectory(parent);
+  return { stat: entry, bytes, sha256: sha256(bytes) };
+}
+
+function assertFileSnapshot(expected, actual) {
+  if (!actual.isFile() || !sameIdentity(expected, actual) || expected.size !== actual.size ||
+      expected.mtimeNs !== actual.mtimeNs || expected.ctimeNs !== actual.ctimeNs) {
+    throw codedError('file_changed');
+  }
+}
+
+function unlinkOwned(owner) {
+  try {
+    if (sameIdentity(owner, lstatSync(owner.path, { bigint: true }))) unlinkSync(owner.path);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+}
+
+export function withDirectoryLock(directory, fn, { name = '.lock', timeoutMs = 3000 } = {}) {
+  const parent = assertSafeDirChain(directory);
+  assertSafeFileName(name);
+  const lock = path.join(parent.resolved, name);
+  const deadline = performance.now() + timeoutMs;
+  let fd;
+  while (fd === undefined) {
+    assertSameDirectory(parent);
+    try {
+      fd = openSync(lock, 'wx', 0o600);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      const existing = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+      if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1n)) {
+        throw codedError('unsafe_path');
+      }
+      const left = deadline - performance.now();
+      if (left <= 0) throw codedError('config_locked');
+      sleepForRename(Math.min(40, left));
+    }
+  }
+  const owner = { path: lock, ...fstatSync(fd, { bigint: true }) };
+  const recheck = () => {
+    assertSameDirectory(parent);
+    if (!sameIdentity(owner, lstatSync(lock, { bigint: true }))) throw codedError('unsafe_path');
+  };
+  try {
+    recheck();
+    return fn(recheck);
+  } finally {
+    closeSync(fd);
+    assertSameDirectory(parent);
+    unlinkOwned(owner);
+  }
+}
+
+export function atomicWriteLocalFile(destination, bytes, prior = null, recheck = () => {}) {
+  const parent = assertSafeDirChain(path.dirname(destination));
+  assertSafeFileName(path.basename(destination));
+  const file = path.join(parent.resolved, `.vse-write-${randomUUID()}.tmp`);
+  const created = [];
+  try {
+    writeExclusiveVerified(file, bytes, sha256(bytes), created);
+    recheck();
+    assertSameDirectory(parent);
+    verifyFileIdentityAndDigest(created[0], created[0].bytes, created[0].sha256);
+    if (prior) {
+      const live = readLocalFile(destination, prior.bytes.length);
+      assertFileSnapshot(prior.stat, live.stat);
+      if (prior.sha256 !== live.sha256) throw codedError('file_changed');
+      renameSync(file, destination);
+    } else {
+      try {
+        // Hard-link creation publishes the complete file and never replaces a
+        // destination that appears between validation and the commit syscall.
+        linkSync(file, destination);
+      } catch (err) {
+        if (err.code === 'EEXIST') throw codedError('output_exists');
+        throw err;
+      }
+    }
+    return { path: destination, dev: created[0].dev, ino: created[0].ino };
+  } finally {
+    try {
+      assertSameDirectory(parent);
+      for (const owner of created) unlinkOwned(owner);
+    } catch {
+      // An identity mismatch must never remove another invocation's files.
+    }
+  }
+}
+
+export function configBackupRevisions(directory) {
+  let files;
+  try {
+    const parent = assertSafeDirChain(directory);
+    files = readdirSync(directory, { withFileTypes: true });
+    assertSameDirectory(parent);
+  } catch (err) {
+    if (err.code === 'ENOENT') return [];
+    throw err;
+  }
+  const revisions = [];
+  for (const entry of files) {
+    if (!/^(0|[1-9][0-9]*)\.json$/.test(entry.name)) continue;
+    if (!entry.isFile() || entry.isSymbolicLink()) throw codedError('unsafe_path');
+    const revision = Number(path.basename(entry.name, '.json'));
+    if (!Number.isSafeInteger(revision)) throw codedError('config_invalid');
+    revisions.push(revision);
+  }
+  return revisions.sort((a, b) => b - a);
+}
+
+export function replaceWithBackup(config, destination, bytes, prior, backupParts, revision, recheck) {
+  if (!prior) return atomicWriteLocalFile(destination, bytes, null, recheck);
+  let backupDir = config;
+  for (const name of ['backups', ...backupParts]) {
+    backupDir = ensureLocalDirectory(path.join(backupDir, name)).resolved;
+  }
+  const backupInfo = assertSafeDirChain(backupDir);
+  const revisions = configBackupRevisions(backupDir);
+  const backupPath = path.join(backupDir, `${revision}.json`);
+  const existing = readLocalFile(backupPath, prior.bytes.length, { missing: true });
+  if (existing && existing.sha256 !== prior.sha256) throw codedError('config_changed');
+  const owner = existing ? null : atomicWriteLocalFile(backupPath, prior.bytes, null, recheck);
+  try {
+    atomicWriteLocalFile(destination, bytes, prior, recheck);
+  } catch (err) {
+    if (owner) {
+      assertSameDirectory(backupInfo);
+      unlinkOwned(owner);
+    }
+    throw err;
+  }
+  const retained = [...new Set([...revisions, revision])].sort((a, b) => b - a);
+  for (const old of retained.slice(5)) {
+    try {
+      recheck();
+      assertSameDirectory(backupInfo);
+      unlinkSync(path.join(backupDir, `${old}.json`));
+    } catch {
+      process.stderr.write('已保存新修订，旧备份清理失败。\n');
+      break;
+    }
+  }
 }

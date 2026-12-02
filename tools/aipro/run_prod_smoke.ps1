@@ -1,10 +1,10 @@
 ﻿# -*- coding: utf-8 -*-
 # VSE-Toolbox × IDC AI Pro 生产环境（C1）一键只读冒烟验收脚本
 # 说明：
-#   1. 全程只读测试（仅在当前目录 .prod-smoke-out 下生成验收产物，不修改本机 VSE 数据库或用户文件）。
+#   1. 验收产物写入解压目录旁的 <目录名>.prod-smoke-out，本机 VSE 数据库和用户文件均为只读输入。
 #   2. 自动核验：受管 Node/Python、9 件成品明文性与 DLP 密文容器头嗅探、SHA-256、%TEMP% 零残留、
-#      合成 .txt/.xlsx 一致性、输出不覆盖/参数边界、WorkPackage validate/selftest。
-#   3. 可选追加 -TestLocalDb（本机 VSE 库只读校验）与 -TestEncryptedXlsx（验证受保护容器阻断）。
+#      合成 .txt/.xlsx 一致性、双源对比、外置配置、8 件手操成品、输出边界及 WorkPackage 自检。
+#   3. 可选附加本机 VSE 库、受保护容器、真实 iBOM 或真实 TDC 工作簿的只读核验。
 
 param(
     [string]$NodeExe = "",
@@ -15,23 +15,24 @@ param(
     [string]$WorkspaceProject = "",
     [string]$TestEncryptedXlsx = "",
     [string]$TestRealIbomXlsx = "",
+    [string]$TestRealTdcXlsx = "",
     [string]$RealProject = "",
     [int]$RealUpstreamTotal = -1,
+    [int]$RealTdcUpstreamTotal = -1,
     [string]$SignProject = "DEMO-A",
     [string]$BusinessDate = "2026-11-24"
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$OutBase = Join-Path $Root ".prod-smoke-out"
+$BundleParent = Split-Path -Parent $Root
+$BundleName = Split-Path -Leaf $Root
+$OutBase = Join-Path $BundleParent "$BundleName.prod-smoke-out"
 if ($TestEncryptedXlsx -and (Test-Path -LiteralPath $TestEncryptedXlsx -PathType Leaf)) {
     $workbookDir = Split-Path -Parent (Resolve-Path -LiteralPath $TestEncryptedXlsx).Path
     $workbookPrefix = $workbookDir.TrimEnd('\') + '\'
     if ($OutBase.StartsWith($workbookPrefix, [StringComparison]::OrdinalIgnoreCase) -or $OutBase -eq $workbookDir) {
-        $OutBase = Join-Path ([System.IO.Path]::GetTempPath()) "vse-smoke-reports"
-        if ($OutBase.StartsWith($workbookPrefix, [StringComparison]::OrdinalIgnoreCase) -or $OutBase -eq $workbookDir) {
-            throw "验收报告目录与工作簿目录重叠"
-        }
+        throw "验收报告目录与工作簿目录重叠，请将解压包放到工作簿目录之外"
     }
 }
 $OutRoot = Join-Path $OutBase ("run-" + [Guid]::NewGuid().ToString("N"))
@@ -96,6 +97,7 @@ if (-not $NodeExe) {
 if (-not $NodeExe -or -not (Test-Path -LiteralPath $NodeExe)) {
     throw "未找到 IDC AI Pro 受管 node.exe，请通过 -NodeExe 指定受管路径（仅本机开发调试可追加 -AllowSystemNode）"
 }
+$NodeExe = (Resolve-Path -LiteralPath $NodeExe).Path
 
 if (-not $PythonExe) {
     if ($env:IDC_AI_MANAGED_PYTHON -and (Test-Path -LiteralPath $env:IDC_AI_MANAGED_PYTHON)) {
@@ -114,6 +116,9 @@ if (-not $PythonExe) {
         }
     }
 }
+if ($PythonExe -and (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+    $PythonExe = (Resolve-Path -LiteralPath $PythonExe).Path
+}
 
 Log "=== VSE-Toolbox x IDC AI Pro 生产环境（C1）冒烟验收 ==="
 Log "TestBundleRoot : $Root"
@@ -122,14 +127,13 @@ Log "ManagedPython  : $(if ($PythonExe) { $PythonExe } else { '<未显式指定�
 Log "OS             : $([System.Environment]::OSVersion.VersionString)"
 
 $prevManagedPy = $env:IDC_AI_MANAGED_PYTHON
+$prevManagedNode = $env:IDC_AI_MANAGED_NODE
 $prevOutEnc = [Console]::OutputEncoding
-if ($PythonExe) { $env:IDC_AI_MANAGED_PYTHON = $PythonExe }
 
 # 公司终端透明加密容器头魔数（与 services/xlsx_preview.py 对齐，仅做只读前缀嗅探）
 function Test-DlpEncryptedHeader([string]$filePath) {
     $bytes = [System.IO.File]::ReadAllBytes($filePath)
-    if ($bytes.Length -lt 16) { return $false }
-    $hex = ($bytes[0..15] | ForEach-Object { $_.ToString("x2") }) -join ""
+    $hex = [BitConverter]::ToString($bytes, 0, [Math]::Min($bytes.Length, 16)).Replace("-", "").ToLowerInvariant()
     $known = @(
         "17da5fa01633cd9abc5b6cbf14aa1e33",  # 公司终端 DLP 1024 字节容器头
         "d0cf11e0a1b11ae1"                   # OLE2 EncryptedPackage（对 SVG/PNG/MD/TXT/EML 绝不应出现）
@@ -174,12 +178,12 @@ function Invoke-Runner([string]$runnerPath, [string[]]$cliArgs, [string]$workDir
     }
 }
 
-function Assert-NoTempLeak([string]$tag) {
+function Assert-NoTempLeak([string]$tag, [switch]$Optional) {
     $leaked = @(Get-ChildItem -LiteralPath $RunnerTemp -Force)
     if ($leaked.Count -gt 0) {
-        Fail $tag "检测到子进程 TEMP 残留: $(($leaked | ForEach-Object Name) -join ', ')"
+        Fail $tag "检测到子进程 TEMP 残留（$($leaked.Count) 项）" -Optional:$Optional
     } else {
-        Pass $tag "子进程 TEMP 无残留"
+        Pass $tag "子进程 TEMP 无残留" -Optional:$Optional
     }
 }
 
@@ -203,7 +207,32 @@ function Get-SafeStderrTag([string]$stderrText) {
     return "stderr=redacted"
 }
 
+function Read-SmokeJson($result) {
+    if ($result.ExitCode -ne 0) { return $null }
+    try { return ($result.Stdout | ConvertFrom-Json -ErrorAction Stop) }
+    catch { return $null }
+}
+
+function Test-TdcVerification($reply, [int]$upstreamTotal) {
+    return (
+        $reply.ok -eq $true -and $reply.sourceVariant -ceq "tdc" -and
+        $reply.columns -eq 47 -and $reply.numericStatusRows -eq 0 -and
+        ($upstreamTotal -lt 0 -or $reply.reconciledWithUpstream -eq $true)
+    )
+}
+
+function Invoke-SmokeConfigEdit([string]$entry, [string]$config, [string]$dataset, [string]$changeJson) {
+    $changeFile = Join-Path $OutRoot "r8-$dataset.json"
+    [IO.File]::WriteAllText($changeFile, $changeJson, [Text.UTF8Encoding]::new($false))
+    $edit = @("config", "edit", "--config-dir", $config, "--dataset", $dataset, "--mode", "overlay", "--changes", $changeFile)
+    $preview = Read-SmokeJson (Invoke-Runner $entry $edit $Root)
+    if ($preview.previewDigest -cnotmatch '^[0-9a-f]{64}$') { return $null }
+    return (Read-SmokeJson (Invoke-Runner $entry ($edit + @("--commit", $preview.previewDigest)) $Root))
+}
+
 try {
+    $env:IDC_AI_MANAGED_NODE = $NodeExe
+    if ($PythonExe) { $env:IDC_AI_MANAGED_PYTHON = $PythonExe }
     $SignRunner = Join-Path $Root "skills\vse-sign-daily\scripts\vse_run.mjs"
     $DelivRunner = Join-Path $Root "skills\vse-project-deliverables\scripts\vse_run.mjs"
     $WpDir = Join-Path $Root "workpackages\vse-sign-daily-digest"
@@ -353,23 +382,24 @@ try {
     $r7D1 = Join-Path $samplesDir "demo_sign_report_ibom_realistic_d1.xlsx"
     $r7D2 = Join-Path $samplesDir "demo_sign_report_ibom_realistic_d2.xlsx"
     $r7Wrong = Join-Path $samplesDir "demo_sign_report_ibom_wrong_proj.xlsx"
+    $realisticProject = "DEMO/A [CKD], 总成"
+    $ibomD1Rel = "$BundleName/samples/demo_sign_report_ibom_realistic_d1.xlsx"
+    $ibomD2Rel = "$BundleName/samples/demo_sign_report_ibom_realistic_d2.xlsx"
+    $reportsRel = (Split-Path -Leaf $OutBase) + "/" + (Split-Path -Leaf $OutRoot)
     if ((Test-Path -LiteralPath $r7D1) -and (Test-Path -LiteralPath $r7D2) -and (Test-Path -LiteralPath $r7Wrong)) {
-        $r7Proj = "DEMO/A [CKD], 总成"
-        $r7RelBase = ".prod-smoke-out/" + (Split-Path -Leaf $OutRoot)
-        $r7OkOut = "$r7RelBase/daily-20261202-01"
-        $r7RejOut = "$r7RelBase/daily-20261202-02"
+        $r7OkOut = "$reportsRel/daily-20261202-01"
+        $r7RejOut = "$reportsRel/daily-20261202-02"
         $r7Run = Invoke-Runner $SignRunner @(
-            "sign-daily", "show", "--project", $r7Proj, "--business-date", "2026-11-24",
-            "--input-file", "samples/demo_sign_report_ibom_realistic_d2.xlsx",
-            "--baseline-file", "samples/demo_sign_report_ibom_realistic_d1.xlsx", "--baseline-date", "2026-11-23",
+            "sign-daily", "show", "--project", $realisticProject, "--business-date", "2026-11-24",
+            "--input-file", $ibomD2Rel, "--baseline-file", $ibomD1Rel, "--baseline-date", "2026-11-23",
             "--summary-md", "--remind", "--out-dir", $r7OkOut
-        ) $Root
+        ) $BundleParent
         $r7RejRun = Invoke-Runner $SignRunner @(
-            "sign-daily", "show", "--project", $r7Proj, "--business-date", "2026-11-24",
-            "--input-file", "samples/demo_sign_report_ibom_realistic_d2.xlsx",
-            "--baseline-file", "samples/demo_sign_report_ibom_wrong_proj.xlsx", "--baseline-date", "2026-11-23",
+            "sign-daily", "show", "--project", $realisticProject, "--business-date", "2026-11-24",
+            "--input-file", $ibomD2Rel,
+            "--baseline-file", "$BundleName/samples/demo_sign_report_ibom_wrong_proj.xlsx", "--baseline-date", "2026-11-23",
             "--summary-md", "--remind", "--remind-limit", "120", "--out-dir", $r7RejOut
-        ) $Root
+        ) $BundleParent
         if ($r7Run.ExitCode -eq 0 -and $r7RejRun.ExitCode -eq 0) {
             $jR7 = ($r7Run.Stdout.Trim() | ConvertFrom-Json).data
             $jR7Rej = ($r7RejRun.Stdout.Trim() | ConvertFrom-Json).data
@@ -377,7 +407,7 @@ try {
             $mdRej = [System.IO.File]::ReadAllText((Join-Path $OutRoot "daily-20261202-02\3D单签署进展汇总.md"), [Text.UTF8Encoding]::new($false))
             $remRej = [System.IO.File]::ReadAllText((Join-Path $OutRoot "daily-20261202-02\remind.txt"), [Text.UTF8Encoding]::new($false)).TrimEnd("`r", "`n")
             $r7Checks = (
-                $jR7.project -eq $r7Proj -and
+                $jR7.project -eq $realisticProject -and
                 $jR7.progress.newlyCompletedCount -eq 1 -and
                 $mdOk.Contains("IBOM-20261202-001") -and
                 $mdOk.Contains("202612010001") -and
@@ -399,6 +429,116 @@ try {
     } else {
         Fail "C1-4a-r7-realshape" "缺失 r7 真实形态合成 iBOM 样本（samples/demo_sign_report_ibom_realistic_*.xlsx）"
     }
+
+    # ── r8 双源、外置配置与零额度出件 ────────────────────────────────────
+    $tdcD1Name = "demo_sign_report_tdc_realistic_d1.xlsx"
+    $tdcD2Name = "demo_sign_report_tdc_realistic_d2.xlsx"
+    $tdcD2 = Join-Path $samplesDir $tdcD2Name
+    $tdcSampleTotal = 3
+    $tdcVer = Invoke-Runner $ibomVerifier @(
+        "--file", $tdcD2, "--expected-variant", "tdc", "--smart-query-total", "$tdcSampleTotal", "--json"
+    ) $Root
+    if (Test-TdcVerification (Read-SmokeJson $tdcVer) $tdcSampleTotal) {
+        Pass "C1-4a-tdc-verify" "合成 TDC 核验通过（47 列，$tdcSampleTotal 去重单，数字状态码为 0，已对账）"
+    } else {
+        Fail "C1-4a-tdc-verify" "合成 TDC 核验失败或统计不符 exit=$($tdcVer.ExitCode)"
+    }
+
+    $dualScope = @(
+        "--project", $realisticProject, "--tdc-project", "DEMO-TDC-OLD",
+        "--business-date", "2026-11-24", "--baseline-date", "2026-11-23"
+    )
+    $dualArgs = @("--response-schema", "2.0") + $dualScope + @(
+        "--input-file", $ibomD2Rel, "--baseline-file", $ibomD1Rel,
+        "--tdc-input-file", "$BundleName/samples/$tdcD2Name", "--tdc-baseline-file", "$BundleName/samples/$tdcD1Name"
+    )
+    $summaryName = "3D单签署进展汇总.md"
+    $dualInspect = Invoke-Runner $SignRunner (@("sign-daily", "inspect") + $dualArgs) $BundleParent
+    $dualShow = Invoke-Runner $SignRunner (
+        @("sign-daily", "show", "--summary-md", "--out-dir", "$reportsRel/r8-dual") + $dualArgs
+    ) $BundleParent
+    $dualInspectReply = Read-SmokeJson $dualInspect
+    $dualShowReply = Read-SmokeJson $dualShow
+    $dual = $dualInspectReply.data
+    $shown = $dualShowReply.data
+    $dualMd = Join-Path $OutRoot "r8-dual\$summaryName"
+    if ($dualInspectReply.schemaVersion -ceq "2.0" -and $dualShowReply.schemaVersion -ceq "2.0" -and
+        $dual.sourceVariant -ceq "dual" -and $shown.provenance.sourceVariant -ceq "dual" -and
+        $dual.readyToShow -eq $true -and $dual.sourceCounts.ibom -eq 13 -and $dual.sourceCounts.tdc -eq 2 -and
+        $shown.provenance.sourceCounts.ibom -eq 13 -and $shown.provenance.sourceCounts.tdc -eq 2 -and
+        $dual.dualSource.conflictCount -eq 0 -and $shown.provenance.dualSource.conflictCount -eq 0 -and
+        $dual.dualSource.overlapFlows -eq 2 -and $shown.provenance.dualSource.overlapFlows -eq 2 -and
+        $shown.progress.baseDate -ceq "2026-11-23" -and $shown.progress.newlyCompletedCount -eq 1 -and
+        (Test-Path -LiteralPath $dualMd -PathType Leaf) -and
+        ([IO.File]::ReadAllText($dualMd).Contains("TDC 2 份 + iBOM 13 份"))) {
+        Pass "C1-4a-r8-dual" "双源预检与出件通过（连续两天重叠各 1 单、零冲突、双源独有单与基线进展均计入）"
+    } else {
+        Fail "C1-4a-r8-dual" "双源预检、出件或来源披露校验失败 inspectExit=$($dualInspect.ExitCode) showExit=$($dualShow.ExitCode)"
+    }
+
+    $localEntry = Join-Path $Root "vse_local.mjs"
+    $configDir = Join-Path $OutRoot "r8-cfg"
+    $configOk = $false
+    $init = Read-SmokeJson (Invoke-Runner $localEntry @("config", "init", "--config-dir", $configDir) $Root)
+    if ($init.revision -eq 0) {
+        $rosterEdit = Invoke-SmokeConfigEdit $localEntry $configDir "roster" (
+            '[{"name":"演示甲02","department":"车身科","deleted":false}]'
+        )
+        $ruleEdit = Invoke-SmokeConfigEdit $localEntry $configDir "rules" (
+            '[{"id":"DEMO-R8","name":"演示专用规则","remark":"","aliases":"","enabled":true,"deleted":false}]'
+        )
+        $cfgShow = Read-SmokeJson (Invoke-Runner $SignRunner (
+            @("sign-daily", "show", "--config-dir", $configDir, "--summary-md", "--out-dir", "$reportsRel/r8-config-show") + $dualArgs
+        ) $BundleParent)
+        $configMd = Join-Path $OutRoot "r8-config-show\$summaryName"
+        if ($rosterEdit.revision -eq 1 -and $ruleEdit.revision -eq 2 -and
+            $cfgShow.schemaVersion -ceq "2.0" -and $cfgShow.data.provenance.settingsSource -ceq "external_config" -and
+            $cfgShow.data.provenance.configRevision -eq $ruleEdit.revision -and
+            $cfgShow.data.provenance.rosterMode -ceq "overlay" -and $cfgShow.data.provenance.rulesMode -ceq "overlay" -and
+            (Test-Path -LiteralPath $configMd -PathType Leaf)) {
+            $configText = [IO.File]::ReadAllText($configMd)
+            $configOk = (($configText -split '\r?\n', 4)[2] -clike "*配置来源*本地覆盖*") -and
+                $configText.IndexOf($OutRoot, [StringComparison]::OrdinalIgnoreCase) -lt 0
+        }
+    }
+    if ($configOk) {
+        Pass "C1-4a-r8-config" "外置花名册与规则的预览、提交和只读加载通过（revision=2，MD 顶部披露覆盖且不含本地路径）"
+    } else {
+        Fail "C1-4a-r8-config" "外置配置初始化、预览提交、只读加载或来源披露校验失败"
+    }
+
+    $localOut = Join-Path $OutRoot "r8-local-out"
+    $local = Invoke-Runner $localEntry (@("report") + $dualScope + @(
+        "--input-file", $r7D2, "--baseline-file", $r7D1,
+        "--tdc-input-file", $tdcD2, "--tdc-baseline-file", (Join-Path $samplesDir $tdcD1Name),
+        "--config-dir", $configDir, "--out-dir", $localOut
+    )) $Root
+    $localReply = Read-SmokeJson $local
+    $localNames = @("external.svg", "sections.svg", "approval.svg", "external.png", "sections.png", "approval.png", $summaryName, "remind.txt")
+    $localFiles = @(Get-ChildItem -LiteralPath $localOut -Force -ErrorAction SilentlyContinue)
+    $localOk = $localReply.status -ceq "ok" -and @($localReply.artifacts).Count -eq 8 -and $localFiles.Count -eq 8 -and
+        (($localFiles | ForEach-Object Name | Sort-Object) -join "|") -ceq (($localNames | Sort-Object) -join "|")
+    if ($localOk) {
+        foreach ($file in $localFiles) {
+            if ($file.PSIsContainer -or !$file.Length -or (Test-DlpEncryptedHeader $file.FullName)) {
+                $localOk = $false
+                break
+            }
+            if ($file.Extension -ceq ".png") {
+                $png = [IO.File]::ReadAllBytes($file.FullName)
+                if ($png.Length -lt 8 -or [BitConverter]::ToString($png, 0, 8) -cne "89-50-4E-47-0D-0A-1A-0A") {
+                    $localOk = $false
+                    break
+                }
+            }
+        }
+    }
+    if ($localOk) {
+        Pass "C1-4a-r8-local" "零 Agent 调用双源出件通过（精确 8 件明文成品，3 张 PNG 文件签名正确）"
+    } else {
+        Fail "C1-4a-r8-local" "手操出件、文件清单或明文校验失败 exit=$($local.ExitCode)"
+    }
+    Assert-NoTempLeak "C1-4a-r8-tmp"
 
     # ── C1-6: 输出不覆盖与非法参数边界 ───────────────────────────────────
     $resDup = Invoke-Runner $SignRunner @(
@@ -507,7 +647,7 @@ try {
         } else {
             Fail "C1-4b-block" "未观察到预期阻断（exit=$($rNoCom.ExitCode) $(Get-ReplySummaryTag $rNoCom.Stdout)）" -Optional
         }
-        Assert-NoTempLeak "C1-4b-tmp"
+        Assert-NoTempLeak "C1-4b-tmp" -Optional
     } else {
         SkipOpt "C1-4b" "未传 -TestEncryptedXlsx，跳过受保护工作簿阻断验证"
     }
@@ -536,13 +676,46 @@ try {
         } else {
             Fail "C1-4c-inspect" "真实表单预检失败 exit=$($rRealInsp.ExitCode) $(Get-ReplySummaryTag $rRealInsp.Stdout)" -Optional
         }
-        Assert-NoTempLeak "C1-4c-tmp"
+        Assert-NoTempLeak "C1-4c-tmp" -Optional
     } else {
         SkipOpt "C1-4c" "未传 -TestRealIbomXlsx，跳过真实生产表单核验（生产签收须在公司终端实测为 PASS）"
+    }
+
+    # 可选 C1-4d：真实授权明文 TDC 工作簿只读核验。
+    if (!$TestRealTdcXlsx) {
+        SkipOpt "C1-4d" "未传 -TestRealTdcXlsx，真实 TDC 与 iBOM 双源生产可用须在公司授权终端实测签收"
+    } elseif (!(Test-Path -LiteralPath $TestRealTdcXlsx -PathType Leaf)) {
+        Fail "C1-4d" "无法定位 TDC 样本文件" -Optional
+    } else {
+        $tdcFull = (Resolve-Path -LiteralPath $TestRealTdcXlsx).Path
+        $tdcVerArgs = @("--file", $tdcFull, "--expected-variant", "tdc", "--json")
+        if ($RealTdcUpstreamTotal -ge 0) { $tdcVerArgs += @("--smart-query-total", "$RealTdcUpstreamTotal") }
+        $realTdcVer = Invoke-Runner $ibomVerifier $tdcVerArgs $Root
+        $tdcStats = Read-SmokeJson $realTdcVer
+        if (Test-TdcVerification $tdcStats $RealTdcUpstreamTotal) {
+            Pass "C1-4d-verify" "真实 TDC 核验通过（列数=47，去重单数=$([int]$tdcStats.distinctNonEmptySerialCount)，数字状态码=0，对账=$($tdcStats.reconciledWithUpstream -eq $true)）" -Optional
+        } else {
+            Fail "C1-4d-verify" "真实 TDC 核验失败 exit=$($realTdcVer.ExitCode)" -Optional
+        }
+        $realTdcInspect = Invoke-Runner $SignRunner @(
+            "sign-daily", "inspect", "--response-schema", "2.0", "--business-date", $BusinessDate,
+            "--input-file", (Split-Path -Leaf $tdcFull)
+        ) (Split-Path -Parent $tdcFull)
+        $tdcInspect = Read-SmokeJson $realTdcInspect
+        if ($tdcInspect.schemaVersion -ceq "2.0" -and $tdcInspect.data.sourceVariant -ceq "tdc") {
+            $projectCount = [int]$tdcInspect.meta.lists.projects.total
+            $gateBlocked = $tdcInspect.data.statusGateBlocked -eq $true
+            Pass "C1-4d-inspect" "真实 TDC 只读预检通过（项目数=$projectCount，状态门禁阻断=$gateBlocked）" -Optional
+        } else {
+            Fail "C1-4d-inspect" "真实 TDC 只读预检失败 exit=$($realTdcInspect.ExitCode)" -Optional
+        }
+        Assert-NoTempLeak "C1-4d-tmp" -Optional
     }
 } finally {
     if ($null -eq $prevManagedPy) { Remove-Item Env:IDC_AI_MANAGED_PYTHON -ErrorAction SilentlyContinue }
     else { $env:IDC_AI_MANAGED_PYTHON = $prevManagedPy }
+    if ($null -eq $prevManagedNode) { Remove-Item Env:IDC_AI_MANAGED_NODE -ErrorAction SilentlyContinue }
+    else { $env:IDC_AI_MANAGED_NODE = $prevManagedNode }
     [Console]::OutputEncoding = $prevOutEnc
 }
 
