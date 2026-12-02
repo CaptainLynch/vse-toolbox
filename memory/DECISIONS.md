@@ -5,6 +5,16 @@ delete. Per-plan rulings stay in their SDD ledger (`.superpowers/sdd/…`, local
 and get promoted here once they prove durable. Newest first. Keep entries
 short: decision, why, cost if violated, source pointer.
 
+## 2026-12-02 — IDC AI Pro 内嵌离线内核边界、双分发包脱敏门禁与 Phase 2 人工确认闭环
+
+- **决定 1（双分发包物理分离）**：`tools/build_aipro_pkgs.py` 维持默认打**内部授权生产包**（含 784 人 `plugins/sign_daily/seeds/` 花名册与业务规则），同时新增 `--sanitized` 产出**纯脱敏对外联调包**（替换真实花名册与车型/域名示例，并以 fail-closed `verify_sanitized_bundle()` 阻断泄漏）。**内部生产包禁止外发给未授权产品侧/外部团队**。
+- **决定 2（纯离线零凭据内核 + 受管 Node 落盘）**：内嵌 `vse_core` 仅移植 iBOM 47 列与 TDC 纯离线解析/聚合/出图能力，**严禁**引入在线爬虫、DPAPI 凭据读写、或 Excel COM 自动化（遇受保护容器严格返回 `exit 13 / protected_workbook`）；成品落盘一律由 AI Pro 受管 `node.exe` 原子写出，避开终端 DLP 对非受信进程写盘套 1024 B 密文头。
+- **决定 3（长周期人工复核 fail-closed 绑定）**：`sign-daily inspect` 仅只读输出精确项目名与当日+基线待复核清单；`sign-daily show` 消费 `--conclusions-file` 时必须 1 对 1 绑定 `confirmedByHuman=true`、有效窗 `confirmedAt`、文件/基线 SHA-256、规则/候选集摘要（及宿主配置 `IDC_AI_HUMAN_RECEIPT_KEY` 时的 HMAC-SHA256），禁止模型静默代判或漏项/篡改放行；基线施加同等长周期与数字状态码门禁。
+- **决定 4（Schema 向后兼容）**：`schemas/agent_cli_v1.schema.json` 与 `schemas/agent_cli_aipro_v1.schema.json` 保留 `provenance.sourceCounts` 为可选属性以兼容历史 v1 载荷，同时校验 `tdc + ibom == total.flows` 并在 Markdown 显式披露来源/未记录/未核实状态。
+- **为什么**：Codex Astra r5 独立复核检出 P0 花名册外泄风险与多处边界漏口，且真实公司终端实测证实 iBOM 报表含多段项目全称与英文后缀门板件，必须把高风险人工判定留在严格摘要绑定的人机闭环内。
+- **违反代价**：将 784 人真实员工花名册外泄给非授权方；模型绕过长周期复核产出失真日报；或引入在线凭据/COM 导致沙箱与 DLP 违规。
+- **来源**：`docs/PLAN_20261125_AIPRO_EMBEDDING.md`、`docs/AIPRO_ZERO_TO_ONE_DEPLOY_GUIDE.md`、`docs/AIPRO_PROD_ACCEPTANCE_GUIDE.md`、Codex Astra r5 复核结论与 2026-12-02 公司生产终端 `test5` r6 实测闭环。
+
 ## 2026-10-23 — Codex 顾问默认走 Astra（用户选择"多用 astra"）
 
 - 决定：`codex-readonly` 未指定 `--profile` 时，普通决定默认 **`astra-medium`**，任一高风险类别

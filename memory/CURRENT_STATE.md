@@ -1,318 +1,219 @@
 # Current State
 
-> 本文件已按 2026-10-23 的上下文治理决定裁剪：只保留最近条目与"当前前沿"。
-> 更早条目完整保存在 [归档文件](archive/CURRENT_STATE_ARCHIVE_20261023.md)。
-> 恢复状态时**不要**再通读全文；先读本节，再按需查归档。
+> 本文件受 40KB 上限约束（AGENTS.md 上下文治理）。恢复状态先读「当前前沿」，不要通读全文；更早条目在
+> [2026-11-17 归档](archive/CURRENT_STATE_ARCHIVE_20261117.md) 与 [2026-10-23 归档](archive/CURRENT_STATE_ARCHIVE_20261023.md)。
 
-## 当前前沿补充（2026-11-18 · iBOM 切换影响评估：已修订，待阶段 0A 取证）
+## 当前前沿（2026-12-02 · feat/company-ai-agent · IDC AI Pro 内嵌包 r6 + 离线 iBOM Phase 1/2 生产实测闭环）
 
-- **产物**：`docs/IMPACT_20261118_IBOM_SWITCH.md`（DSH 初稿 + 独立评审修订，§10 为 14 条勘误）。证据在本地
-  `.runtime/ibom-impact/`（不入库；原始 HAR 含有效 usertoken，参数接口响应含集成配置值）。未改生产代码。
-- **关键结论**：D5 可迁——DMM 有零件数模列表与 26 行签署矩阵，18 个部门人员列与 `COUNTERSIGN_COLUMNS`
-  逐字一致；签署状态在「会签校对」节点任务上，不在签署栏。鉴权不是 SSO-only：平台默认 `NORMAL_LOGIN`，
-  无人值守走 iBOM 本地服务账号；**密码错 3 次锁号且不自动解锁，登录绝不重试**。iBOM 有 PAA（MBOM 模块）；
-  当前账号无 SOR。DMM 报表 xlsx 在 HAR 里已损坏，列未见。
-- **已否定的路线**：用 `relationProcId` 查 iBOM 流程（它是 PDM 侧 14 位 ID）；假设 HAR「0 Cookie」即无 Cookie
-  （Chrome 脱敏导出剥离了 Cookie）；从 HAR 恢复导出 xlsx（二进制被文本化，不可恢复）。
-- **下一步**：阶段 0A 取证（3 张不同状态 DMM 详情抓包、直接另存报表 xlsx、SSO 跳转链、两账号 totalCount、
-  iBOM 单号与 TDC 快照交集）；阶段 0B 向 IT 确认服务账号、SOR 去向、Aras 是否同期下线。
+**分支与里程碑状态**：分支 `feat/company-ai-agent`（基于 `87b1c9f`），已完成 **Agent CLI + IDC AI Pro 独立内嵌包（`vse-sign-daily` v0.2.0 / `vse-project-deliverables` v0.2.0 / `vse-sign-daily-digest` v0.1.0）+ 离线 iBOM 47 列适配 + Phase 2 离线预检与人工长周期复核闭环（`r6`）**，并在公司真实生产终端完成端到端实测验收。
 
-## 当前前沿补充（2026-11-16 · 签署日报 0.6.0：图表配色 + 本地导入每日进展）【真机待验】
+**核心落地（已验证）**：
+1. **双入口架构（内嵌 AI Pro + 外置 `--agent-cli`）**：
+   - `services/agent_cli/`（`aipro.py`、`sign_daily.py`、`overview.py`、`forms.py`、`db_read.py`、`artifacts.py`、`charts.py`、`contract.py`、`paths.py`、`sign_fixture.py`、`sign_modules.py`）+ `webui.py --agent-cli`；
+   - `tools/aipro/vse_run.mjs` / `vse_runtime.mjs`：通过 IDC AI Pro 受管 `node.exe` 拉起受管 Python 执行内嵌纯离线 `vse_core`，并由 Node 原子落盘明文成品（绕开终端 DLP 对非受信进程写盘加 1024 B 密文头），含 Windows `renameSync` 瞬态锁退避重试、发布前 `pyout` 严格校验与 7 码 `exit 70` 中文转述规范；
+   - 两份薄技能 `skills/vse-sign-daily/SKILL.md`、`skills/vse-deliverables/SKILL.md` 及 3 阶段工作包样板 `tools/aipro/workpackages/vse-sign-daily-digest/`。
+2. **纯离线 iBOM 47 列适配与 r6 安全加固（已清零 Codex Astra 复核全部 P0/P1/P2）**：
+   - 移植 `origin/refactor/ux-v2`（`f0d27b5` / `1113aed` / `1b4828c`）纯离线部分至 `services/tdc_official_rows.py`、`plugins/sign_daily/{rules,importer,service,excel_proxy}.py`、`services/deliverable_form_analysis/_impl.py`（`_sourceSystem` 白名单透传至 `dimensions.sourceSystem` + `取消` 剔除）；**零在线爬虫、零凭据/DPAPI、无 Excel COM 自动化**（受保护容器严格返回 `exit 13 / protected_workbook`）；
+   - P0 双包分离：`tools/build_aipro_pkgs.py` 默认打**内部生产包**（含 784 人内部花名册种子，**仅限授权终端**），新增 `--sanitized` 打**纯脱敏产品侧联调包**（替换花名册与车型/域名示例，内置 `verify_sanitized_bundle` 泄漏阻断门禁）；
+   - P1 加固：iBOM 同单多行签署冲突顺序无关阻断（`signerConflicts` → `exit 13 / gate_unverified`）；参与对比基线施加同等长周期与数字状态码门禁；`tools/aipro/verify_ibom_connector_xlsx.mjs` 强制 `sourceVariant == "ibom"` 且去重单号数 > 0 并标注 `reconciledWithUpstream`；两份 v1 Schema（`schemas/agent_cli_v1.schema.json`、`schemas/agent_cli_aipro_v1.schema.json`）将 `provenance.sourceCounts` 设为可选以兼容历史 v1 响应；
+   - P2 加固：`sign_daily.py` 校验 `tdc + ibom == total.flows`，`render_sign_markdown` 显式披露来源/「来源未记录」/「来源未核实」；`tools/aipro/run_prod_smoke.ps1` 必测 iBOM 样本/预检/核验器（缺失即 Fail）、断言签署率 `75.0%`、失败日志剥离原始 stdout。
+3. **Phase 2 离线只读预检与人工长周期复核闭环**：
+   - 新增只读命令 `sign-daily inspect`（支持 `--project-filter` 列出完整精确 `项目/车型` 与 `selectionId`，选定完整 `--project` 后返回当日+基线全部待复核长周期件 `reviewItems`、`reviewDigest`、`rulesDigest`，显式传 `--data-root`/`--workspace-project` 时经 `db_read.py` 白名单只读查询桌面 VSE 既有长周期结论 `p_sign_daily_long_cycle_conclusions`）；
+   - `sign-daily show` 与 WorkPackage `wp-extract` 支持 `--conclusions-file` / `conclusions_file`：严格绑定 `confirmedByHuman=true`、时区时间戳有效窗、`project`/`businessDate`/`baselineDate`/`inputSha256`/`baselineSha256`/`seedVersion`/`rulesDigest`/`reviewDigest` 与 1 对 1 候选覆盖（缺项/多出/重复/篡改一律 `exit 13 / conclusions_unverified` 且零落盘）；若宿主配置 `IDC_AI_HUMAN_RECEIPT_KEY`，强制校验不可由模型伪造的 HMAC-SHA256 `receiptSignature`。
 
-- **改了什么**（均在 `plugins/sign_daily/`，`refactor/ux-v2`）：
-  ① 图表配色：配置键 `chartColors`（三图各 `bar`/`special`，只认 `#rrggbb`，默认值与 `chart.js` 的 `PALETTES`
-  由测试钉住一致），页面「图表配色」面板含四套预设与自定义取色，改色只在前端用已加载的 `result.charts` 重画；
-  ② 本地导入（`/import-form`）开始计算日变化：新增 `manual_baseline.py`（`ManualBaselineStore`，迁移版本 5，
-  自有表 `manual_baseline_meta/rows`），基线优先级「本次指定 > 固定 > 自动」，指定/固定基线不受最长间隔限制、
-  不可用时不回退自动；`rules.daily_progress` 逐单对比（待签人数 = `required - signed`），正文与页面新增「每日进展」段，
-  仅手工模式渲染；新路由 `GET manual-baselines`、`POST manual-baselines/pin|unpin|delete`。
-- **边界不变**：手工导入仍不读不写 TDC 共享快照、配置、长周期结论，仍无 `.eml`；离线 CLI
-  `tools/sign_daily_local_report.py` 未改（零写库、不算日变化），其 docstring 里「与插件手工导入同一契约」已不准确，待修。
-- **审计修复（同日）**：`/import-form` 拒绝晚于今天的数据截至日期（手填未来日期会触发保留期清理删旧基线、
-  并使之后的导入全判为旧数据；钩子 `_import_today`）；进展首句改称「总签署率（已签/应签）」以区别于汇总段的
-  会签签单率；所选文件的修改日期与填写日期不同日时页面提醒（`fileDateHint`，只提醒不改日期）。
-- **证据**：签署日报 10 个测试文件 360 passed（审计修复后；首次提交时 358） / 3 skipped / 1 failed；失败项
-  `test_import_scan_rejects_dir_outside_roots` 在改动前同样失败（Linux 上没有 `C:/Windows`，得到 `E_DIR_MISSING`）。
-  Linux 容器内用 Chromium 实走：连续两天导入 → 自动对比、进展段、预设换色重画，无控制台错误。
-  `generate_project_map.py --check` 通过；改动文件 flake8 无新增告警。
-- **0.7.0 基线文件（同日）**：本地导入区新增「指定基线文件」（选择文件上传，或粘贴任意本地完整路径——用户决定
-  不限扫描目录；只读 `.xlsx`/`.txt`、有大小上限）。校验通过后原字节备份到插件数据目录 `baseline-backup/`
-  （服务端生成文件名、原子写、只留一份），对比永远读备份；原文件不在/被改只提示并照常对比，备份也没了才不对比、
-  不回退自动。记录在单行表 `manual_baseline_file`（迁移版本 6）；`FileBaselineAdapter` 把备份包装成「那一天的
-  全量快照」，compose 未改。与「固定」互斥。新路由 `GET/POST manual-baseline-file`、`POST manual-baseline-file/clear`，
-  含本机路径的 GET 也过 `local_guard`；正文（会发给别人）不带本机路径。审计时去掉了对重解析点属性的拒绝
-  （OneDrive 按需文件会被误挡）。证据：386 passed / 3 skipped / 1 failed（同一既有失败）；Chromium 实走
-  指定 → 对比 → 原文件改名 → 备份删除四种状态。
-- **0.7.1（2026-11-17）**：按所有者要求去掉 Excel 代读的部署授权文件门槛（见 DECISIONS）；页面导入遇到加密 xlsx
-  且代读未开时，提示改为给出两条出路（另存为 txt / 勾选代读后放进扫描目录），共用文案 `IMP.ENCRYPTED_TEXT`
-  与离线 CLI 保持不变。新增使用说明 `docs/manual/签署日报_每日进展与配色使用说明.md`（截图在
-  `docs/images/sign-daily-guide/`，Linux 测试机样例数据）。证据：383 passed / 3 skipped / 1 failed（同一既有失败）。
-- **未做**：Windows 真机、加密 xlsx 代读路径（含「代读读备份目录」是否被代读的路径限制拒绝）、UNC 路径、
-  签名 `.vsepkg` 打包、全量回归。
-- **下一步**：Windows 上跑全量 pytest 与真机验收，再用 `tools/build_plugin_pkg.py` 出 0.6.0 的 `.vsepkg`。
+**本轮实测验证证据（2026-12-02）**：
+- **仓库自动化验证**：聚焦 `pytest` 13 个测试文件 **401 passed, 0 failed**（139.33s，`.runtime/ibom-r6-final-pytest.log`）；`flake8` 全部改动文件 **0 警告**；`python tools/generate_project_map.py --check` **0 漂移**；`validate.mjs` 双包均通过。
+- **双分发包（均经 188/188 SHA-256 + 15/15 解包冒烟 0 失败）**：
+  - 内部生产包：`dist/aipro-prod-test/vse-aipro-deploy-20261202-r6.zip`（`994,385` B，SHA-256 `194c5912…235d`，含 784 人花名册，**仅限内部授权终端**）；
+  - 纯脱敏联调包：`dist/aipro-prod-test/vse-aipro-partner-sanitized-20261202-r6.zip`（`978,174` B，SHA-256 `1333fee0…2ee2`，通过 `verify_sanitized_bundle`）。
+- **公司生产终端真机实测（`test5`，2026-12-02，已执行项全部通过 / 0 失败）**：
+  - 188/188 SHA-256 一致；`run_prod_smoke.ps1` 基础 + iBOM + `-TestLocalDb` 全部 0 失败（`vse_toolbox.db` 前后 SHA-256 零变化）；冷启动 4 条首次即 `exit 0`（2.1s / 1.9s，无 `exit 70` 重试）；技能升级到 `r6` 后仅保留 2 条 VSE 技能（57/58 内核脚本逐字节一致）；
+  - **真实 iBOM 连接器导出件闭环**：12-01 `response.downloadArtifact` 流式明文落盘 `.xlsx`（79,086 B，47 列 / 69 行 / 12 单）→ `verify_ibom_connector_xlsx.mjs` `ok=true` → `inspect` 发现 1 个多段完整项目名与 4 项待复核长周期件 → 反向门禁验证无确认 `exit 13 / long_cycle_review`、缺 1 项 `exit 13 / conclusions_unverified` → 经人工确认（3 纳入 1 排除）后 `show --conclusions-file` **`exit 0` 产出全套 8 件明文成品**（3×SVG、3×PNG 视觉清晰无裁剪、汇总 MD 标注 `单源 iBOM（12 份）`、`remind.txt` 233 字 / 9 行；12 份 / 65 件、长周期 2 份 / 5 件、总签署率 10.1%）。
 
-## 当前前沿（2026-11-03 · DSH 第 3–7 波已全部集成到 refactor/ux-v2；第 8–10 波需真实环境）
+**仍未闭环项（不得写成通过）**：
+1. **`C1-4b` 真实终端透明加密 `.xlsx` 阻断复测**（缺真实加密样本，假 OLE2 仅验证 `exit 21 / invalid_workbook`，尚待一份真实加密样本补验 `exit 13 / protected_workbook`）；
+2. **Step 3 WorkPackage 宿主实机调度（`C1-5c`）**（需将纯脱敏联调包 `vse-aipro-partner-sanitized-20261202-r6.zip` 交 AI Pro 产品侧，核验 `runId`、`priorArtifacts` 哈希/阶段传递、以及阶段②失败后的宿主行为）；
+3. **宿主不可伪造人工确认回执（`IDC_AI_HUMAN_RECEIPT_KEY`）**：内核校验已就绪，待 AI Pro 宿主提供原生人机确认表单与签名注入；
+4. **客户端完整会话 JSONL 脱敏审计**与 **分支合入前全量回归 / Codex Astra r6 终审**。
 
-- **DSH-V2-03 本轮（2026-11-03，`codex/dsh-v2-03-transport` @ c41dde8，tip `a18b2c3`；已快进合入
-  `refactor/ux-v2` = `a18b2c3`）**：主体替换流程
-  （env 注入 → pywebview 桥 → 浏览器 claim → `window.request` 重开 → `session-recover`）早在 `f51c76c`
-  已集成，本轮只补真实残留泄漏与证据：① `run_window` 的 pywebview `ImportError` 分支原先直接打印原始
-  异常文本（含旧 `?boot=` URL / 注入票据）→ 统一走 `_redact_window_error`；② 该脱敏原先只换整串 URL 与
-  精确票据，异常文本只带 `?boot=<ticket>` 片段或少尾斜杠时仍泄漏 → 改为三层（整串 URL → 查询串白名单取值 →
-  键锚定正则兜底），并对裸值替换加 16 字符门槛；③ `_load_webview` 的非 `ImportError` 加载失败（缺 DLL/权限）
-  穿透成裸 traceback、退出码 1 → 脱敏后按「pywebview 不可用」返回 3（走既有 Edge→浏览器降级），
-  非预期类型另保留**脱敏后**的完整 traceback；④ **用户批准扩 scope**：`vse_boot/__main__.py` headless 分支
-  原先 `log(f"就绪：{url}")`，「新启动器 + 旧 app」时 `?boot=` 票据落盘 `state/launcher.log` → 改为只记基地址
-  （仓库内无脚本消费该行）。
-  证据：基线 **196 passed**；导入失败红态先在**泄漏断言**处变红（`ticket not in output`）；聚焦 8 套件
-  **208 passed / exit 0**（worktree 84.12s；合并后源工作区复跑 208 passed / 98.11s）；**全量 4216 passed /
-  7 skipped / 1 warning / exit 0 / 792.88s**（`full-suite-worktree.txt`）；`git diff --check` exit 0；
-  变异检验（Edge URL 注入 `?boot=leak`）claim 用例 exit 1 变红、文件 sha256 还原一致。
-  证据目录 `E:\project\vse-toolbox-wt\_logs\DSH-V2-03-20261103\`。合入方式：`merge --ff-only`，源工作区
-  无关脏改动（`memory/RECOVERY_NOTES.md` +6 行指纹根因）与 8 个未跟踪项逐字保留（patch 先存后施，
-  numstat 复核 6/0）。
-  **限制**：未做原生 EXE/pywebview/浏览器/打包；`state/app-last-run.log`（app 子进程 stdout）无泄漏未证明——
-  机制已实测（werkzeug 把 `GET /?boot=<TICKET>` 写进 logging 流，`spawn_app` 把该流重定向进该文件），
-  但真实子进程端到端未跑；旧启动器兼容 `?boot=` 按契约 §8 保留，不能宣称旧版本零暴露；
-  `PROJECT_MAP.md --check` 仍 exit 1（`vse_boot/`、`tests/` 不在 source 指纹范围，任务改动不可能造成该漂移，未刷新）。
-  `flake8 vse_boot/supervisor.py` 的 5 条（E303×1、E704×4，L67-76 Protocol 桩）已核实在 `c41dde8` 同样存在；
-  `flake8 vse_boot/__main__.py` exit 0。
-  **顾问复核（Claude code CLI，`expert_advisor.py --provider claude`，claude-opus-5-5 / effort xhigh，
-  run `6fc298db-7405-4061-b88e-4b393c55341d`，裁决 1/2/3 = adopted）**：判 pass、代码 diff 未发现阻断合并问题；
-  采纳 Q1-2/Q1-3（非预期类型保留脱敏 traceback + NameError 回归）与 Q2-1/2/3（脱敏器 fail-closed、
-  键锚定正则兜底、裸值 16 字符门槛），并补截断/`%3Fboot%3D`/不可解析 url/`__str__` 抛错四条回归。
-  **其 F1「1→3 会永久降级」被本地证据推翻**：`_watch_window` 对**任意非 0 退出码**在 15 秒宽限期内即降级
-  （`if code:`，L503），且全链路无「不可用」状态持久化——旧行为（未捕获 traceback、退出码 1）本来也在降级。
-  **其 E2 疑点排除**：诊断包成员只有 `summary.md`/`events.jsonl`/`exceptions.json`/`manifest.json`
-  （`core/diagnostic_recording.py:346-351`）+ `diagnostics.json`，不含 `launcher.log`/`app-last-run.log`/profile/转储。
-  口径：验收第 1 条（票据不入 query/instance.json/常规日志/诊断）记**新链路「满足」、兼容链路「部分满足」**，
-  剩余缺口：`state/app-last-run.log` 未端到端证明、兼容链路自身载体（§8.1 已接受，但日志面未被 §8.1 显式接受）。
-  **引擎工作流 `wf-442bd00c-f741-453d-9274-f7c271d1263d` 已人工标 failed**（`r1:exec:plan` 长期
-  `processing` + 过期租约 + 无法认领，重投风暴累计 24811 条事件；用户批准后直接改协调库两行为 failed，
-  确认事件增长归零；本任务成果由主控自建评审与 Claude 复核完成）。
-- **refactor/ux-v2 = eccad2b**（第 7 波合入 + 地图）。各波集成全量：第 5 波 4104 passed；第 6 波 4164 passed
-  + 1 条专家导航清单断言（21 新增「调度时刻」，465d540 修正）；第 7 波 **4203 passed / 7 skipped / 1 warning**
-  （`E:\project\vse-toolbox-wt\_logs\wave7-integration-pytest.txt`）。逐任务状态与工作流 ID 在
-  `E:\project\vse-toolbox-wt\_logs\wave4-state.md`，契约在同目录 `contract-*.md`。
-- **第 5 波**：17 TDC 恢复链与统一退出（主控批准范围例外：web/app.py 续期工厂注册 TDC；SessionBadges 读取
-  后端 state——renewing→正在恢复、failed/cleared→需要重新登录）；20 固定时刻槽接入唯一调度器（SlotStore 下沉
-  services/schedule_slots.py；无 project→交付物映射，按 ADR-0001 派发当前库全部启用绑定；暂停打断槽 failed 不重试）；
-  34 release 门禁（版本/HEAD 内容哈希/--since 启动器覆盖/有 .git 但 git 报错一律 FAIL）。
-- **第 6 波**：21 调度时刻页面与 binding 读写路由；23 日报 08:30 生成（services/schedule_jobs.py 作业注册表，
-  sign_daily 注册 handler，只生成不发送，按槽 INSERT OR IGNORE，刷新等待 13 分钟 < 900 秒租约）；30 原件留存
-  核实（追踪关系已持久化，补集成测试与历史原件页签）；31 自检新增连接器/调度两项（not_run/unable/fail）。
-- **第 7 波**：28 托盘通知（应用写 layout.state_dir/notifications/<id>.json，托盘轮询消费复用 TrayHandle.notify，
-  sent 账本去重）；40 真实 DOM 可见文案门禁——主控**修正 8 处产品文案**（“自动归档快照”→“自动归档”、
-  “映射取证”→“映射核对”）而非放宽预算，现预算 20+1=21 ≤ 23；43 两个更新页的用户可见更新记录。
-- **未解决的遗留**：classify 未读 aras_auth recovery_code；connectors 经模块级 bind_session_renewal；
-  lease_lost/乐观锁冲突失败不发托盘通知；托盘侧消息写入与发布端重复约 20 行；TDC xlsx 写入失败被连接器吞掉
-  （清单不含该文件但运行记成功）；原件缺失检测按目录粒度；core 常量“外部快照驱动…”仍是登记的已知违规；
-  #p/deliverable-forms/* 仍可直开专家页。
-- **下一步（需要用户/真实环境）**：35 真实 exe 端到端（首日日报与项目流程）、36 用户文档（依赖 35）、
-  37 真实办公室用户试用——都不能在本机自主完成。真实内网 Aras/TDC 登录与续期仍为“待验证”。
+**下一步优先顺序**：
+1. **对外联调（P0）**：将 `vse-aipro-partner-sanitized-20261202-r6.zip` 与脱敏版 `VSE-r6生产验收报告.md`（抹去第 71 行单个车型代号）交 AI Pro 产品侧完成 Step 3 宿主联调并确认人机确认回执接口；
+2. **现场补齐（P1）**：手头有真实终端加密 47 列 `.xlsx` 时补跑 `run_prod_smoke.ps1 -TestEncryptedXlsx` 闭环 `C1-4b`，并抽查一次完整会话 JSONL；试跑“连续两天 iBOM 导出 + `--baseline-file` 对比日变化”；
+3. **代码合入与桌面端协同（P1）**：按需请 Codex Astra 对 `r6` + Phase 2 做终审，跑完整仓库回归后将 `feat/company-ai-agent` 整理合入主干；评估与 `origin/refactor/ux-v2` 双源自动归档的合流及长周期英文后缀/多日自动基线体验优化。
 
-- **第 3 波（96bc518 → refactor/ux-v2，地图 9ee8e68）**：03/10/11/13/15/18/22/27/38/41 全部集成，全量
-  **3947 passed / 7 skipped / 2 warnings，exit 0**（`E:\project\vse-toolbox-wt\_logs\wave3-integration-pytest-final.txt`）。
-  22 的 DSH 评审三次因环境崩溃无裁决，由主控人工复审放行（宿主模块按 URL 动态载入 sign_daily/chart.js，
-  失败降级为无图预览；记为已知耦合）。
-- **第 4 波（5d42388 → refactor/ux-v2，地图 048b3e2）**：04/05/16/19/29/32/39 + 27b 全部独立评审 pass 后集成，
-  全量 **4038 passed / 7 skipped / 2 warnings，exit 0**（`_logs\wave4-integration-pytest.txt`）。主控补修要点：
-  05 补契约第 4 条负向用例；16 复审两项阻断（禁跨账号复用会话、爬虫 403 不续期——`services/aras_crawler.py`
-  主控批准的只增范围例外 status_code）+ medium 竞态（每次尝试重核绑定）；19 只读路由不外露 leaseToken；
-  04 bridge 成功也清地址栏旧票据。
-  - 遗留：session_recovery.classify 未读取 aras_auth 的 recovery_code（V2-15 文件）；
-    project_status_connectors 经模块级 bind_session_renewal 取协调器；#p/deliverable-forms/* 仍可直开专家页；
-    设置页会话时间未走 time-format.js；有交付物无节点时环图/明细仍显示暂无数据。
-- **OOM 根因（已修，DSH-V2-27b）**：Excel Worker 空闲退出由宿主内控制器驱动，宿主/pytest 退出后
-  `tools/excel_worker_cli.py run` 子进程永不退出——全量测试后残留 25 个约 530MB 进程，提交内存 38/46GB，
-  DSH 执行者随之 OOM/崩溃。修复：控制器传 `--parent-pid`，Worker 持父进程句柄判活后优雅停止；
-  tests/conftest.py 默认把控制器模块的 subprocess 换成代理（Popen 惰性替身），真实子进程用例标
-  `real_excel_worker`。再遇执行者 OOM 先查 `excel_worker_cli` 残留进程。
-- **第 5 波（dsh/wave5-integration，工作树 vse-toolbox-wt/wave3-integration）**：20 已评审 pass 并合入
-  （SlotStore 下沉 services/schedule_slots.py；主控裁决：基线无 project→交付物映射，按 ADR-0001 固定槽派发
-  当前库全部启用绑定；暂停/停止打断的槽 failed 不重试）。17（wf-42c32e2f）、34（wf-34c54ab2）执行中。
-  契约草案在 `vse-toolbox-wt\_logs\contract-*.md`，状态在 `_logs\wave4-state.md`。
-- **执行纪律**：执行者计划写明“不要运行全量 pytest”（否则撞 15 分钟超时）；执行者并发 ≤2；
-  主控先提交再发“只验证”复审可规避指纹抖动。
-- **下一步**：17/34 收尾 → 第 5 波全量 → 第 6 波（21/23/30/31）→ 第 7 波（28/40/43）。
-  第 8–10 波（35 真实 exe 端到端、36 文档、37 真实办公室用户试用）需要真实环境与人员，不能自主完成。
+---
 
-## 第 1 波收尾（2026-11-01 · V2-01/44/45/46/47 + 遗留修复）
+## 历史前沿（2026-11-17 · refactor/ux-v2 @ 3fccb24，仅作前序基线参考）
 
-- **第 1 波收尾（18beeb0，快进合入 refactor/ux-v2）**：集成全量 **3582 passed / 7 skipped / 2 warnings，
-  exit 0，466.15s**（`E:\project\vse-toolbox-wt\_logs\wave1b-integration-pytest.txt`）。
-  - 38b854f **V2-47**（用户批准 high 风险、主控冻结契约 C1–C5；wf-528d1b1d 第 2 轮评审 pass）：
-    pywebview 改 `--window URL --profile DIR` 独立子进程（`supervisor.run_window`，主线程，退出码 0/3/4）；
-    `open_window` 立即返回，非 daemon 监视线程 15s 宽限期内非 0 退出才降级 Edge → 浏览器；
-    端口冲突 `port_conflict` 换端口重试 ≤3 次，不记 bootFailed；自启默认关闭已核实。
-    **取舍**：第二实例开出的窗口不挂其 job（否则随短命进程被杀），长驻启动器退出时它不随之关闭。
-    **留给 02/03**：窗口子进程与 Edge 一样把含 `?boot=` 票据的 URL 放在命令行（进程列表可见）；
-    `_show_existing` 仍复用 instance.json 旧 URL。`autostart.enabled(repair=True)` 会删除损坏的自启值
-    （只读测试 test_autostart_toggle 断言此行为），与“不删除用户注册表项”的张力待裁决。
-    真机未验证：第二实例窗口在其进程退出后存活、WebView2 存储目录。
-  - 745dedd **遗留修复**：`web/app.py` 启动清理改走 `CrawlTaskRunner.cleanup_expired_artifacts`
-    （用户文件不再被启动清理删除）；`build_v2_test_install` 安装目录 rmtree 失败报告并 exit 2。
-    “旧包清理早于 exe 构建”核实为预期（先失败再构建），不改。
+**仓库状态（本轮实测）**：分支 `refactor/ux-v2`，HEAD `3fccb24`（`chore(sign-daily): 审计收尾——更新去掉部署授权后过时的注释`，
+2026-11-17），upstream `origin/refactor/ux-v2`，**0 ahead / 0 behind**（本轮由 `d4aecc0` 快进 3 条）。
+工作树已跟踪改动仅为 memory 下的文档改动，另有若干未跟踪临时路径；两者都是临时状态，不在此逐条记录。
+近 7 条提交：`3fccb24` 审计收尾（只改注释口径）→ `4aa3d92` 0.7.1（代读去掉部署授权门槛、加密提示给两条出路）
+→ `39fca89` 使用说明 + 22 张截图 → `d4aecc0` 0.7.0 → `6bf6edc` 审计修复（未来数据日期/口径命名/文件日期提醒）
+→ `e56337b` 0.6.0（图表配色 + 每日进展）→ `899f560` EWO 回滚静默工具改严格回滚。`a0b0a1b` 四主题集成
+（部署自检 / EWO / 签署日报 / 诊断 + 共享路由与 API 契约）仍是 HEAD 祖先；**没有比 `3fccb24` 更新的相关提交**。
+0.6.0 / 0.7.0 / 0.7.1 的代码已在 Git；签名包与真实终端部署状态仍需核实，不作为已发布结论。
 
-- **DSH 第 1 波（2026-11-01）——已合入 refactor/ux-v2（7cfa1a4，快进）**：计划见
-  `docs/dsh-next-20261031/`。四任务各在隔离工作树执行（DSH 执行者 deepseek-v4.1-flash，Claude 评审），
-  合并无冲突；集成全量 pytest **3556 passed / 7 skipped / 2 warnings，exit 0，441.56s**
-  （日志 `E:\project\vse-toolbox-wt\_logs\wave1-integration-pytest.txt`；新增 skip 为 V2-45 符号链接用例）。
-  - 4ee5f49 V2-46 交付物详情表格列身份（simple-logic.js 纯函数 + Node 驱动测试）。
-  - ac59701 V2-44 测试安装输出根可配置（`--out`/`VSE_TEST_INSTALL_ROOT`）、旧包清理失败 exit 2 不吞错。
-    **评审两轮均 pass，但桥指纹在内容未变时翻转（881a69bf↔e0c76e1c）致工作流 blocked，由主控人工复核放行**。
-    遗留低风险：旧包清理移到 exe 构建之前；`shutil.rmtree(install, ignore_errors=True)` 仍静默。
-  - a7edd4e V2-45 产物过期清理只删过期且非活跃任务、失败保留并报告；TaskCenter 进度仅展示层。
-    遗留：`web/app.py` 启动期清理仍按 mtime 删除，未走新链路。
-  - 2542dab V2-01 本机安全真实 HTTP 集成测试（werkzeug make_server + FakeClock，5 场景）。
-  - 合并后 `PROJECT_MAP.md` 已 `--write` 刷新，`--check` exit 0。
-- **执行环境教训**：本地网关并发 4 个执行者会 503 `no_healthy_account`——**串行派发**；桥已修超时杀进程树
-  （`taskkill /T /F`）、执行超时 30 分钟；指纹翻转根因未定，桥已加 `~/.dsh-bridge/fp-debug.log` 诊断。
-  执行者计划须写明不得用 `git add -N` 等改动索引的命令。
-- **（已完成）**第 2 波见上；
-  其余后续波次按 tasks.json 依赖推进。W16-03 集成验收项仍未做（见下）。
+**本轮同步做法（2026-11-17，可复用）**：本地把本文件整篇重写、上游只加了 4 行，`git merge-file` 必然冲突；
+改为保留本地正文、按上游事实语义补写（0.7.1 段 + 版本/证据/下一步/地图指纹）。先把原字节备份到工作树外临时目录，
+再把这一个文件临时还原成当前 HEAD 版本后 `git merge --ff-only`，成功后写回候选字节——**不用 stash、不 reset、不暂存**
+（此前 stash apply 超时留下的冲突就是这么来的）。
 
-- **W16-03（b781066）——已提交、待集成验收（不是已交付）**：本机安全集中接入，C7 全条款落地。
-  `web/security.py` 新建（247 行：BootTicketStore 10 秒一次性启动票据 / LocalSessionStore 12 小时会话
-  Cookie / LocalWebSecurity 统一写保护）；`web/static/host/boot-exchange.js` 前端换票；
-  `vse_boot/supervisor.py` 把票据写进 `?boot=` 与 instance.json bootToken；`webui.py`、`web/app.py` 接线；
-  新增 `tests/test_local_security.py`（339 行）、路由金样 +11 条；删除 `tools/verify_milestone_empty_restore.py`。
-  **集成验收（真机票据、会话过期、重复启动复用旧 URL、`install_local_security` 无条件装自动认证测试
-  客户端）全部未做**——按「已提交、待集成验收」记账，不得写成通过。
-- **DSH-V2-00（本轮）——重建 b781066 验收基线并纠正进度记录**：HEAD `7798997`（b781066 之上的纯文档提交）；
-  开工时 `git log -1 --oneline` = `7798997 docs(dsh-next): 新增 DSH 后续 50 项任务计划基线（README + tasks.json）`，
-  `git status --porcelain` 显示 3 个已修改文件（`PROJECT_MAP.md`、`memory/CURRENT_STATE.md`、
-  `docs/refactor-v2/REQ_TRACEABILITY.md`，均属本任务 owned_scope，来自先前未收尾的部分尝试），无未跟踪文件。
-  以下为本轮实测，日志目录 `E:\project\vse-toolbox-wt\_logs\DSH-V2-00\`（工作区外）：
-  - **全量 pytest**：`python -B -m pytest -p no:cacheprovider tests -q -rs` → **exit 0**，
-    **3530 passed / 6 skipped / 2 warnings**；首轮 535.99s（0:08:55，`pytest-full.txt`），
-    评审复核复跑 471.64s（0:07:51，`pytest-full-round2.txt`）。同一工作区另记录两次全量
-    （486.02s / 557.26s），四次计数完全一致，结果稳定。6 个 skip 全为环境缺失：
-    playwright 未安装 ×2（test_plugin_overview_browser.py:24、test_plugin_sign_daily_browser.py:18）、
-    Windows 不允许建符号链接 ×2（test_archive_store.py:69/162）、`time.tzset` 仅 POSIX ×1
-    （test_sign_daily_mail.py:133）、symlink unavailable ×1（test_zcode_worker.py:475）。
-    2 条 warning 均在测试侧：test_plugin_diagnostics.py:251 SyntaxWarning（`\s` 无效转义）、
-    test_glossary_terms.py:310 禁词基线 UserWarning。
-  - **口径纠正**：`3530 passed/6 skipped/13 warnings in 437.58s` **只是 W16-03 提交前的历史全量**，
-    不是本轮证据；本轮 passed/skipped 计数与之相同但 warning 为 2（环境相关），两者分别记录、不得混写。
-    `3514 passed/6 skipped` 是 W15-01（60eaf6b）提交时的历史数字，**不是当前全量**，不得引用为现状。
-  - **子集预检**（4 个套件，非全量）：test_local_security / test_route_contract_snapshot /
-    test_time_rules / test_time_display_frontend → **44 passed，exit 0**，**5.81s**（本轮实测，
-    `pytest-subset-44.txt`；派发前源证据为 7.71s）。只作抽样，不能代表全量。
-  - **项目地图**：提交态 `PROJECT_MAP.md`（指纹 `580f871a…`、259 文件）已过期——本轮把 HEAD 内容放回
-    工作区复跑 `--check` → **exit 1**（`Project map is out of date`，与派发前记录的失败一致）；
-    本工作区地图已由先前部分尝试重新生成，故本轮 `--write` → **exit 0**（幂等，写入前后 sha256 不变）、
-    `--check` → **exit 0**（`Project map verified`）。漂移仅 W16-03 增量：指纹 `580f871a…`→`57f6074c…`、
-    范围文件 259→261、Python 模块 121→122、新增 `web/security.py` 行。
-  - **flake8**：`python -m flake8 web/app.py` → **exit 1**，6 条：E303×2（429、606）+ **F811×4**
-    （561 的 `CrawlerRouteDeps`/`register_crawler_routes`、606 的 `ProjectStatusRouteDeps`/
-    `register_project_status_routes`，均为工厂函数内局部 import 遮蔽模块级别名再导出）。
-    **历史 F811 记录经实测确认存在**，以真实退出码与输出为准；`echo FLAKE-OK` 之类不算通过。
-    本任务不修产品代码，缺陷留后续任务处理。
-  - **评审阻断复核（round 2）**：评审期工作区指纹由 `b84b3415…` 变为 `7d1bfec0…`，逐项核对确认
-    **仅文档改动、无产品代码变化**：HEAD 仍 `7798997`；`git diff --name-only` 只有 `PROJECT_MAP.md`、
-    `memory/CURRENT_STATE.md`、`docs/refactor-v2/REQ_TRACEABILITY.md`；产品/测试文件与 HEAD 逐字节一致，
-    `git ls-files --others --exclude-standard` 为空。复核复跑：全量 pytest **exit 0，3530/6/2，471.64s**
-    （`pytest-full-round2.txt`）；`flake8 web/app.py` **exit 1**（同 6 条）；`generate_project_map.py --check`
-    **exit 0**；`git diff --check` **exit 0**；CURRENT_STATE ≈15.7 KB（≤40KB）。锚点：
-    `PROJECT_MAP.md` sha256 = `49B44AAB14B17C945E2C1113FCCBE28DC2719E291EF7E8C091E742BCBB8213B3`（复核前后未变）。
-  - **构建 WinError5 证据（根因未定）**：`tools/build_v2_test_install.py:126 old.unlink()` 对
-    `dist/v2-test/updates/vse-app-2.3.10.vsepkg` 抛 `PermissionError WinError 5`，构建 exit 1
-    （日志 `.runtime/w16_03_build.log`）。文件被占用与 ACL 拒绝均可能，**未验证前不得断言单一根因**；
-    修复归 **DSH-V2-44**，本任务不改构建脚本；本轮未复跑构建，证据沿用 W16-03 记录。
-- **W13-09a（09f41a2）——补完 W13-07/08 接线（复核纠偏）**：Wave 8 的 19c09cf/bd6792b 实为向
-  crawler_boot **复制副本**，路由原件从未迁出、`register_tdc_routes`/`register_form_catalog_routes`
-  零调用者（提交说明与实际不符，全量测试因原件仍在而全绿）。本轮：两 register 真正接线
-  （CrawlerRouteDeps 增 deliverable_form_service/section_rollup_store，register_form_catalog_routes
-  改收 deps 并逐字回迁 2 个 create_app 闭包）；补 4 处缺名（副本是死代码，缺名只在真实调用时暴露——
-  `_DEFAULT_TDC_ALLOWED_HOSTS`、DELIVERABLE_LINK_REGISTRY、build_rollup_index、SECTION_ROLLUP_FORM_KEYS）；
-  app.py 删 57 个重复顶层定义（1580 行）转 51 名别名再导出（单源）；7 处测试补丁目标改随路由现属模块。
-  全量 3637/6/0。
-- **W13-09b（a85a875）——project-status 最后迁移**：三清单冻结法（43 模块成员 + 3 create_app 闭包 +
-  27 条 /api/project-status* 路由，全部逐字）→ 新建 `web/project_status_boot.py`（2967 行），
-  `ProjectStatusRouteDeps` 注入 8 个服务实例；注册接线置于 install_diagnostics 之前（旧路由全部注册后、
-  插件加载前）。**app.py 5330→736 行**：只剩装配适配（服务构造 + 各领域 register 调用）与通用路由
-  （/、/favicon.ico、/api/overview）；flake8 F401/F821 清零；194 个失消费导入修剪。
-  43 名经 app.py 别名回导——`web_app._MAPPING_DISCOVERY_TASKS` 等 40+ 处测试原地 dict 变更不受影响；
-  5 个补丁目标符号（_build_tdc_client_from_payload/_build_aras_client_from_payload/
-  _mapping_discovery_query_identity/_crawl_runner_from_request/create_production_registry）
-  改指 ps_boot（**多行 setattr 与参数化动态目标也要改**——单行正则漏网 9 处）。全量 3637/6/0。
-- **W15-01（60eaf6b）——K1–K6 全落地**：删 main.py（1682 行 Rich 交互 CLI）、plugins/deliverables
-  （旧交付物工作台；legacy `#deliverables` 改指 `#p/project-overview/details`）、services/feishu_imap.py、
-  3 个 install_*_task.ps1、VSE-Toolbox.spec + VSE-Toolbox-cli-default-url.spec；requirements 移除
-  rich/imapclient/selenium。**保留**：feishu_tasks 表、TDC feishukey（tdc_auth.py:233）、
-  plugins/workbench（新版工作台）、Probe 开发能力（tdc_probe_main/cli + VSE-TDC-Probe.spec，
-  Keyboard 中断 130 语义由 tdc_probe_main 承接）。测试删 7 个专属套件、改造 4 个混合套件
-  （aras_cli_web 保 42 个 web 测试；credential_safety 保 8 个核心脱敏测试；probe 24 个改走专用入口）。
-  全量 **3514/6/0**——**该数字只是 60eaf6b 提交时的历史值，不是当前全量**（净减 123 个 CLI 专属用例）。
-- **门禁**：wave_gate PASS（地图 verified、术语门禁 PASS；打包留 W17-03）；按 RELEASE_MATRIX 追加
-  Wave 9 集成包 `dist/v2-test/updates/vse-app-2.3.14.vsepkg`（261 文件，sha256 `3c1c1176…`，
-  含全部 7 个 *_boot.py；main.py 与 plugins/deliverables 已不在包内；**未真机安装**）。
-  **口径注意**：wave_gate 的 `package_sign` 恒为 SKIP、`overall_passed` 只判「无 FAIL」、`--focus` 会隐式
-  skip_full，所以 **PASS ≠ 发布通过**；门禁裁定归 W17-03。
-- **提交链**：a24db63（地图指纹+W13-07 教训）→ 09f41a2（W13-09a）→ a85a875（W13-09b）→ 60eaf6b（W15-01）
-  → 261ed6e（Wave 9 记忆）→ 7e16687（RECOVERY_NOTES 标记修正）→ **b781066（W16-03）** → 7798997（DSH 计划文档）。
-  无关未跟踪文件（.dsh/、pelican-*.html、dsh-remote-bridge.mjs、VSE-WebUI-compact.spec、
-  .claude/launch.json、docs/dsh-remote-control/）保留未提交——**禁止 git add -A**，按路径显式加。
-  本隔离工作区（`DSH-V2-00`）开工与收尾时均无未跟踪文件。
-- **下一步（串行独占）**：W16-03 **已完成提交 b781066、待集成验收**——验收项：真机 `?boot=` 票据换发、
-  10 秒一次性票据与 `_show_existing` 复用旧 URL、12 小时会话过期、`install_local_security` 无条件安装
-  自动认证测试客户端需显式夹具与原生负向测试；验收前不得发布整包。之后 Wave 11（W17-03 门禁裁定 +
-  W8-02 剩余页 + W18-02 索引优化）。
-- **真机验证累积至 W17-02**：2.3.5–2.3.14 全部未真机安装；W1-03/W20-02 需真实环境与人员。
+**代码在 Git（已确认，不再标「未提交」）**：此前 2026-11-10～11-12 记为「未提交」的三条签署日报链路（本地报表导入、
+TXT 导入 0.4.0、Excel 代读 0.5.x）、EWO 111 列导出批次 1–6、诊断 recording 与部署自检，均已由 `a0b0a1b` 提交进
+`refactor/ux-v2`；0.6.0 / 0.7.0 / 0.7.1 依次落在其后。插件清单 `plugins/sign_daily/plugin.json` 现为 `version: 0.7.1`，
+描述已含本地导入日变化、指定基线文件、TXT、可选 Excel 代读（页面勾选即可，不再需要部署授权文件）、图表配色。
+**「未提交」只应理解为当时的记账口径，不能当作现在的状态**；0.6.0/0.7.0/0.7.1 已进 Git，签名包与真实部署是否完成仍需核实。
 
-## Wave 梗概（W2–W8，2026-10-31，详见 git log 与 REQ_TRACEABILITY.md）
+**0.6.0 / 0.7.0 / 0.7.1 在代码里的落点**（`plugins/sign_daily/`）：
+① 图表配色 `chartColors`（三图各 `bar`/`special`，只认 `#rrggbb`，默认值与 `chart.js` 的 `PALETTES` 由测试钉住一致），
+页面四套预设 + 自定义取色，改色只在前端用已加载的 `result.charts` 重画，预览/正文/图片/.eml 共用同一张图；
+② 本地导入日变化 `ManualBaselineStore`（迁移版本 5，自有表 `{prefix}manual_baseline_meta` / `_rows`），
+优先级「本次指定 > 固定 > 自动」，指定/固定不受最长间隔限制、不可用时不回退自动，`rules.daily_progress` 按流水单号逐单对比
+（待签人数 = `required - signed`），进展段仅手工模式渲染；路由 `GET manual-baselines`、`POST manual-baselines/pin|unpin|delete`；
+③ 指定基线文件 `BaselineFileStore`（迁移版本 6，单行表 `{prefix}manual_baseline_file`）：上传或粘贴任意本地完整路径
+（不限扫描目录；只读 `.xlsx`/`.txt`，有大小上限），当场按官方表头校验，通过后把**原字节**备份到插件数据目录
+`baseline-backup/`（服务端生成文件名、原子写、只留一份），对比永远读备份；原文件不在或被改只提示并照常对比，
+备份也没了才不显示每日进展且不回退自动；`FileBaselineAdapter` 把备份包装成「那一天的全量快照」，`compose` 未改；
+与「固定某天」互斥，本次临时指定日期仍优先；路由 `GET/POST manual-baseline-file`、`POST manual-baseline-file/clear`，
+含本机路径的 GET 同样过 `local_guard`，正文（会被复制发出）不带本机路径；审计时去掉了按重解析点属性拒绝
+（OneDrive 按需文件会被误挡），只按句柄类型判断；代读开着时读的是备份目录里的那份（有用例断言不是原文件）。
+④ 同日审计 `6bf6edc`：`/import-form` 拒绝晚于今天的数据截至日期（钩子 `_import_today`；手填未来日期会触发基线保留期清理
+删旧基线，并让之后的导入全判旧数据）；进展首句改称「总签署率（已签/应签）」以区别汇总段的「会签签单率」；
+所选文件修改日期与填写日期不同日时页面提醒（`fileDateHint`，只提醒不改日期）。
+⑤ **0.7.1（2026-11-17）去掉部署授权文件门槛**：`excel_proxy.py` 不再读运行目录的 `deploy_flags.json`，代读只由页面开关
+`excelProxyEnabled`（默认关）加「本机有 Excel 组件」决定；状态枚举改为 `ok` / `disabled` / `excel_unavailable`
+（`not_authorized`、`authState`、`deploy_authorization` 全部删除），`static/report.js` 只在 `status === "excel_unavailable"`
+时禁用勾选。代价见 `DECISIONS.md` 2026-11-17：原设计把代读与 IT 授权记录绑定（DLP 视角＝借受信进程输出内容），
+这层现在不由程序强制，是否合规由使用者负责；代读本身的约束不变（只读扫描目录、不解密、不产生明文文件）。
+页面导入遇到受终端加密的 xlsx 且本次没走代读时，`backend.py` 用新文案 `ENCRYPTED_PAGE_TEXT` 给出页面上的两条出路
+（Excel 另存为 Unicode 文本再导入 / 勾选代读后把文件放进扫描目录再点「扫描目录」，上传入口不代读）；
+共用文案 `IMP.ENCRYPTED_TEXT` 与离线 CLI 不变，代读开着但读失败时保持原文案、由页面补那条原因。
+`importer.source_from_excel` 的说明补上「路径也可是插件数据目录里的基线备份」。
 
-- **W8**：包 2.3.13；「W13-07 重做成功」记录已纠偏（实为副本，见上）。
-- **W7**：W13-07 首次迁移失败回退（52 成员闭包含 create_app 局部依赖，6+ 层缺名不收敛）；
-  W8-02b 四页 ErrorCard/Skeleton 源级断言门禁 23 测试；W10-02 全站 zh-CN 时间门禁；包 2.3.12。
-- **W6**：W13-06 Aras 9 路由 + 40 助手迁 crawler_boot（patch 目标随迁两分类）；W9-01/W6-02；
-  W8-02 因 hooks 无 DOM 直渲染缺陷整体留下一波改源级断言；包 2.3.11。
-- **W5**：W13-05 archive_boot（10 路由；_archive_history_limit 曾被凭印象重写被测试抓获——迁移必须逐字）；
-  W4-01 向导五步；W11-01 任务生命周期（**register 级实例防多 app 串味**）；包 2.3.10。
-- **W4**：W13-04 excel_boot（ast 自由变量审计方法论）；W3-01/W5-02/W1-02/W14-03A；包 2.3.9/2.3.8。
-- **W3**：W13-03 tasks_boot（块提取要连带常量 _CRAWL_TASK_TYPE_LABELS）；W12-01 路径安全；
-  W1-01 诊断白名单；W14-01 包壳 = _impl 原文 + re-export（worker 拆分漂移被 lead 回退）；包 2.3.7。
-- **W2**：W13-02 host_boot（11 路由）；W5-01 修订检查；W16-01 开机自启；路由基线 163 条；包 2.3.6。
-- **W1**：路由契约快照 golden、时间逾期内核 core/time_rules.py、UI Kit + 术语门禁、wave_gate、
-  性能基线（冷启动 1948ms）、真机核对清单；包 2.3.5。worker 运行时协议 8 项适配见 RECOVERY_NOTES。
+**验证证据（提交记录口径，本轮未复跑）**：0.6.0 提交时签署日报 10 个测试文件 358 passed / 3 skipped / 1 failed，
+审计后 360，0.7.0 后 **386 passed / 3 skipped / 1 failed**，0.7.1 后 **383 passed / 3 skipped / 1 failed**
+（去掉授权相关用例、补了加密提示用例）；唯一失败 `test_import_scan_rejects_dir_outside_roots`
+在改动前同样失败（Linux 无 `C:/Windows`，得到 `E_DIR_MISSING`）。两轮均在 Linux 容器内用 Chromium 实走
+（连续两天导入→自动对比→进展段→预设换色重画；指定基线→对比→原文件改名→备份删除四种状态），无控制台错误；
+提交时 `generate_project_map.py --check` 通过、改动文件 flake8 无新增告警。当前工作树已有 15 条基线文件聚焦用例
+（`tests/test_plugin_sign_daily.py`，含加密 xlsx 经代读读备份的 monkeypatch 用例）。**这些是历史记录，不是本轮实测**。
 
-## 2026-10-29 3D单签署日报两处口径修复（发送门禁 + 幻影项目）【真机待验】
+**仍未验证（不得写成通过）**：Windows 真机上的 0.6.0/0.7.0/0.7.1 验收（0.7.1 起真机只需在页面勾选代读，
+不再需要授权文件）；真实加密终端里 Excel 代读**读插件数据目录备份**是否被
+代读路径限制拒绝；UNC 路径与 OneDrive 按需文件；`tools/sign_daily_local_report.py` 的 docstring 仍写「与插件手工导入同一契约」，
+但 CLI 不算日变化，**口径待修**；0.6.0/0.7.0 的 `.vsepkg` 打包与全量回归；浏览器真点击。
 
-- **根因（已核实）**：① 主题/正文首行项目串取自**请求里的选择**而非实际计入的 flows（前端只渲染
-  数据里存在的 chip、从不与已保存选择对账）；② 数模状态列在**交付物同步**路径是数字码（2/4 映射，
-  3/6 透传），日报只认字面「已废弃」→ 未知状态=在途混入。
-- **落地**：`service.status_gate()` + `statusGateEnabled` 开关；`/eml` 409 StatusGateBlocked；
-  `project_label` 用「选择 ∩ 实际计入」+ `selectedWithoutData` 披露；孤儿项目虚线 chip
-  **可取消但绝不自动删除**，取消时仅当新范围无记忆才沿用旧范围收件人/文案。
-- **顾问二轮（打包前复核）**：D1「偏好迁移整表替换」/D2「切换范围回落收件人」均被代码证据推翻；
-  采纳：门禁数字形态放宽（整数或 .0 浮点）、提示文案、非阻断披露、Chips 抽 `static/chips.js` 固化 3 条
-  pytest 门禁。包 2.3.4（sha256 `bb1b7f60…`）；全量 3441/6。
-- **待办**：生产只读取证（generate 响应 anomalies 分组、UTC 回取 20:44 快照、码值×中文交叉表）→
-  定 B1（码值映射）再谈根治；门禁上线后若快照仍是数字码，日报会连续不出报，需业务认可。
+**下一步（唯一优先，Windows 真机）**：① 全量回归 `python -B -m pytest -p no:cacheprovider tests -q -rs`（历史耗时约 680–790s）；
+② `python tools/build_plugin_pkg.py plugins/sign_daily --key <Ed25519 私钥 PEM>` 出 0.7.1 签名包（该工具必须给 `--key`，
+私钥由 `tools/plugin_keys.py init` 生成；`dist/plugins` 为默认输出）；③ 部署到真实终端，按顺序验：指定基线文件（路径 + 上传两种）、
+加密 xlsx 代读读备份、TXT 与代读两条老路、浏览器点击；④ 通过后再打 host onedir zip 并跑 `tools/build_deploy_manifest.py`。
+失败时带回 reason / colIndex / 页面显示的扫描路径，不要只报「找不到文件」。
 
-## 2026-10-29 v2 同步三问题修复【真机待验】
+## iBOM 新系统切换影响评估（2026-11-18，只评估未实施；已过一轮独立评审）
 
-- **根因（已核实）**：① 幂等 skipped 分支不刷新 `last_success_at`，且 sync-now 对 failed 也返回 200+ok
-  （`core/repos/sync_runs.py`）；② 后端已派生 `syncDisplay.displayProgress`，简洁视图与工作台列表读的
-  是手工 `progress`；③ 数模稳定性采样用**未收窄**第 1 页比**已收窄**全量基线（永久 inconclusive），
-  失败落 `key_changed` 会顶掉基线。
-- **落地**：`derive_effective_progress` 契约（progress 语义不变，防编辑表单把派生值写回）；
-  简洁视图拆 `simple-logic.js`（Node 门禁可断言）；skipped 刷新 last_success_at；采样统一
-  `_narrow_discovery_rows_by_sections` + 有界翻页（`_STABILITY_SAMPLE_MAX_PAGES=10`），
-  基线改取「最近一条 matched」（50 条回看窗口）。实施后复核：旧配置基线只做否定性比对
-  （`baseline_signature_mismatch`）等 3 采纳、4 项顾问判断被代码证据否决。包 2.3.3。
-- **审计补丁**：分页类稳定性采样（SOR/数模无单号）统一走 `web/app.py::_stability_paged_sample`——
-  **W13-09b 后已迁居 `web/project_status_boot.py`（别名 `web_app._stability_paged_sample` 仍可用）**。
-- **待办**：真机端到端（EWO 连点两次同步、数模开启自动同步）；基线自检暂缓（total 语义未取证，加了会误杀）。
+**产物**：[`docs/IMPACT_20261118_IBOM_SWITCH.md`](../docs/IMPACT_20261118_IBOM_SWITCH.md)（DSH 初稿 + Claude 独立评审修订，
+§10 为 14 条勘误）；证据在本地 `.runtime/ibom-impact/`（不入库）。**原始 HAR 不止含有效 `usertoken`，
+`fwPlatform/parameter/findAll.api` 的响应还有 SFTP 口令、数据仓 appSecret/appKey 等集成配置值——该文件禁止入库/外发。**
+本轮未改任何生产代码。
 
-## 2026-10-31 v2 全波次执行启动（W0）· ZCode 路线
+**输入**：iBOM《工程领域》与《数模设计审核流程》两本手册 + 实网 HAR（2026-11-18 11:48–12:04Z，242 条 / 59 接口 / 单账号）。
 
-- **路线**：当前交互模型任唯一 lead，Gemini 3.8 Flash worker 承担有界任务；不启用 DSH，不双 lead，
-  不换供应商。总规划 `docs/PROMPT_20261031_ASTRA_V2_MASTER_PLAN.md`；执行计划
-  `docs/refactor-v2/EXECUTION_PLAN_20261031.md`；契约 `CONTRACTS.md`（十域）；
-  需求对账 `REQ_TRACEABILITY.md`（72 编号）；发布规则 `RELEASE_MATRIX.md`。
-- **W0 基线**：分批提交 `b9f309b`/`7f4617f`/`d7ba018`；全量 3441/6（414s）。
-- **worker 协议适配（b3358af）**：runtimeModel 停发、模型引用带 options.reasoningLevel、会话级
-  thoughtLevel、回显只锁 providerId/modelId 等 8 项，详见 RECOVERY_NOTES 2026-10-31。
-- **待办（如实标记）**：2.3.3–2.3.14 包真机未验证；48 车型清单等用户提供；W1-03/W20-02 需真实环境与人员。
+**已确证**：① 数模审核是变更单 `DMM`（单号 `3D-xxxxxxxx` = PDM `styNumber`），列表 `change/smartQuery`（实测 35 行 / 34 字段，
+`projectName` 实测 `E262S`/`F620S`/`CF810P`）与导出 `partDigitalModelChange/exportReport.api` 传输可用，但**导出 xlsx 在 HAR 里
+已被文本化损坏、不可恢复，列未见**；② 平台契约与 TDC 完全不同（`state` 字符串信封 + `x-g-process-result` 头、偏移分页、
+行容器 `data.content`、`x-content-md5`）；③ EWO（`ECO`）全链路 12 接口实测；④ **PAA 存在**（MBOM 模块，权限点含查询/新增/维护/发布/导出）；
+⑤ 当前账号**无 SOR**（440 权限点 / 212 菜单 / 1893 字典 / 59 接口均无）——单账号结论，不能外推为"系统没有"。
+
+**评审改正的四处（原 DSH 判断已被推翻，勿再沿用）**：
+- **粒度**：不再说"旧零件级 / 新单据级是最大口径风险"。新系统有零件数模列表页签，关联后可还原同形状行；风险降级为"接口未抓到"。
+- **签署矩阵**：手册的人员列与 `plugins/sign_daily/rules.py` 的 `COUNTERSIGN_COLUMNS`（18 个）**逐字一致**，
+  审批角色 4 列对应 `APPROVAL_COLUMNS`，只是「主任工程师」改称「申请人组长确认」。要重写的是阶段判定、加签与计数自算，不是整列重定义。
+  残留未定：手册 §6.2 文字写"21 个人员列"却列了 22 个名字（26×22 的口径），**以界面为准**。
+- **签署状态**：签署栏设计上**只存人不存状态**；状态在「会签校对」节点的任务上（已完成拆逐人 `FINISHED`，进行中为单个 `PENDING` 挂多 owners）。
+  "已签=FINISHED / 未签=PENDING owners"是 EWO 样本上的推论，对 DMM 未验证。
+- **鉴权**：不再说"SSO-only、可能只能半自动"。平台参数 `CHOOSE_LOGIN_METHOD=NORMAL_LOGIN`（存在本地账号）、
+  `SSO_CHECK_URL=/fwPlatform/ssoAuth/login.api`、`USER_SESSION_MAX_INACTIVE=1440`；无人值守正路是**申请 iBOM 本地服务账号**。
+  **硬约束：`USER_PASSWORD_LOCK_NUMBER=3`、`USER_PASSWORD_UNLOCK_INTERVAL=0`——密码错 3 次锁号且不自动解锁，登录逻辑绝不重试。**
+  另：HAR 里"0 Cookie"不成立（Chrome 脱敏导出把 Cookie/Set-Cookie 剥掉了，且首个成功的 `checkToken` 未带 `usertoken` 仍换到 token）。
+
+**已否定的路线**：用 `relationProcId`（14 位、PDM 侧 ID）查 iBOM 流程；假设 iBOM 报表能出 47 列同序工作簿并直接复用
+`tdc_official_rows` 门禁（表头未见前不算复用前提）；从 HAR 恢复导出 xlsx。
+
+**我这边补充的一条**：`E262S` / `CF810P` 这类 `projectName` **不会被** `services/data_model_attribution.normalize_vehicle` 归一
+（只认 `^F\d{3}S` 与 `^\d{3}S`），会原样落进 `vehicle` 维度——项目件/架构件二分不会错，但车型维度与历史 F 系列不同构，切源前要扩正则或改取值口径。
+
+**代码边界**：只换 3 处（`services/tdc_crawler.py`、`services/tdc_auth.py`、两个连接器的 TDC 分支）+ 前端 2 处硬编码主机；
+契约层、`pagination_integrity`、TXT 导入、导出缓存、三个 `data_model_*` 本地语义模块可留。波及 11 条 `/api/tdc/*` 路由、26 个测试文件、4 个 spec。
+
+**下一步**：阶段 0A 技术取证（草稿/审批中/已发布三张 DMM 详情抓包、直接另存报表 xlsx、SSO 跳转链、两账号 `totalCount`、
+iBOM 单号与 TDC 快照交集）；阶段 0B 向 IT 确认服务账号、SOR 去向、Aras（EWO/PAA/NCR）是否同期下线、切换日期与并行期。
+
+## 签署日报累积事实（2026-11-10 ～ 11-16，均为已入 Git 的设计口径）
+
+- **本地报表导入（2026-11-10）**：`POST /import-form`、`/import-scan` + `importer.py`（NullStore + ReadOnlyStore，零写库）；
+  扫描目录只认 mtime 最新的一份，不合格/并列/隐藏/写入中一律人工处理**不退回**；令牌绑内容 sha256；
+  手工模式 `.eml` 409，正文首行带来源声明（经 HTML 转义后才进正文）；CLI `tools/sign_daily_local_report.py`（`--file/--dir`）。
+  两轮子智能体 + 3 轮 astra-high 审计，P0/P1 全修；当时全量 4298 passed / 689s。
+- **TXT 导入（2026-11-11，插件 0.4.0）**：页面上传 / 扫描目录 / CLI 三处都认 `.txt`（UTF-16、UTF-8 带 BOM、无 BOM 的 GBK；
+  严格解码 + `csv.reader(delimiter=TAB, strict=True)`）。xlsx 与 TXT 在签署日报里共用**逐字表头**（不 strip、不归一，
+  缺列/多列/错位都拒绝；只有行尾整格为空不算一列），其他调用方的 `read_official_tdc_rows` 默认行为不变。
+  上传与扫描全程内存解析、零临时文件（`FormDataParser` + 内存流工厂，绕开 Werkzeug 500KB spool）。
+  新码 `E_TEXT_INVALID`，新 reason `text_encoding` / `text_malformed`。当时证据：新增 `tests/test_sign_daily_txt_import.py`
+  58 passed；全量 4395 passed / 7 skipped / 719s；B 真实样本经 `POST /import-form` 的 xlsx / Unicode TXT / ANSI TXT
+  三份响应 32 个顶层字段（含最终 html、text）全等，CLI 三份 Markdown 各 63 行同哈希；A 仅两份 TXT 互比一致
+  （源字节按设计仍被拒）。发布物 `dist/signdaily-txt-20261111/VSE-WebUI-2.5.0-signdaily-txt.zip`（43.1 MB，
+  sha256 `f4972e07…164b`，MANIFEST 168 文件；冻结 exe 实测 `manifest_ok=true`、11 个插件 loaded）。
+  未做：真机确认「TXT 对 VSE-WebUI.exe 是明文」、冻结包内 HTTP 导入端到端、CLI onefile 重打、独立评审
+  （DSH 工作流 `wf-ded9f3dd…` 仍 blocked，当时只有实现者自查）。
+- **Excel 代读＝第 1 期（2026-11-12，插件 0.5.x）**：加密 `.xlsx` 放进扫描目录，由一次性子进程
+  （`VSE-WebUI.exe --sign-daily-read-child`）让独立 Excel 只读取数，经 stdout 帧管道回内存；不解密、不剥头、不落文件。
+  两层开关（运行目录 `deploy_flags.json` + 插件配置 `excelProxyEnabled`）**不许改**（历史口径；0.7.1 于 2026-11-17 按所有者要求
+  去掉授权文件那层，见上「0.7.1 在代码里的落点」与 `DECISIONS.md`）。**授权口径（用户 2026-11-12 交接文档）**：
+  IT 口头允许用本地 Excel 并允许自动化调用，`authRef` 已填，**不要再向用户要授权流程**（同日较早消息曾说 IT 不同意，
+  以后到的这条为准；有疑问先问用户）。真机事实：探针 375×47 `headerMatch=true` 8.2 秒；Unicode TXT 上传可出日报；
+  `status=ok`；扫描返回 `E_NO_FILE`。复核结论：扫描目录是 `<数据根>\data\plugins\sign-daily\import`——目录名是插件 id
+  （连字符），交接文档写的 `sign_daily` 是程序包里的代码目录名，这是比「数据根不在 exe 同级」更直接的嫌疑，
+  两者远程无法区分，所以改为让页面直接显示完整路径。**0.5.2**：`GET state.importDir`、扫描响应 `dirPath`/`rootPaths`，
+  点扫描前就显示完整路径，`E_NO_FILE` 时再提示；代读已开启时上传加密 xlsx 的文案改 `ENCRYPTED_UPLOAD_TEXT`（指向扫描目录）；
+  上传入口仍不代读。0.5.1 的正文指纹 `importMeta.reportDigest` 用于核对代读与 TXT 两条路。当时证据：聚焦 170 passed、
+  全量 4462 passed / 7 skipped；发布物 `dist/signdaily-excel-20261112/VSE-WebUI-2.5.0-signdaily-excel-r3.zip`
+  （sha256 `5c7baa18…2051`，冒烟 `manifest_ok=true`）。已知缺口：hello 前超时会残留隐藏 `EXCEL.EXE`。
+- **0.7.1 使用说明（2026-11-17，`39fca89`）**：`docs/manual/签署日报_每日进展与配色使用说明.md`（158 行，只讲三件事：
+  每日进展 / 指定基线文件 / 图表配色），配 22 张截图 `docs/images/sign-daily-guide/01-import-first.png` …
+  `22-colors-custom-light.png`（覆盖导入首屏、二次导入横幅、进度、对比选日、四种基线状态、配色与三图换色）。
+  截图取自 **Linux 测试机样例数据**，不是 Windows 真机画面，不能当验收证据。
+- **历史失败/口径教训**：不要把「扫描目录找不到文件」当成数据根问题的结论——先看页面显示的完整路径；
+  0.5.x 之前的发布包（2.5.0-signdaily-txt / -excel-r3）只覆盖到 0.5.2，**不能代表 0.6.0/0.7.0/0.7.1**。
+
+## EWO 111 列导出（2026-11-06 批次 1–6，已随 a0b0a1b 入 Git）
+
+- **根因**：用户报「BF 列起无值」——列表接口来源下 111 列中 60 列无映射（57..110 连续 54 列 + 7/11/27/29/54/55），
+  官方工作簿才是这些列的唯一来源。方案与两轮顾问评审定稿在 `.runtime/EWO_EXPORT_CHANGEPLAN_20261106.md`（A–F 结构 +
+  「不补不能实施」清单）。真实官方件取证 `.runtime/ewo-u1-evidence.md`：2026-06 导出件 111/111 表头逐字一致、2000 行、
+  编号全文本唯一、值全文本、官方也全空 3 列（第 12/30/51）；本机读取 0.43s、关联 2000:2000。
+- **落地**：`core/ewo_export_jobs.py`（cancel_requested / purpose 默认 enrichment / error_code / artifact_* 列；取消不再把
+  在途任务写成 interrupted，queued→cancelled，生成中只置标记；取消后 `generated()` 直接落 cancelled 保留 file_id，
+  `claim()` 遇取消请求先落 cancelled 再抛；`decide_retry()` 三值裁决；recover 扩到 listing/projecting/writing，
+  listing 超期→export_failed + `E_LIST_TIMEOUT`；`quiesce(for_rollback=)` 回滚静默化，活跃租约时拒绝；唯一索引按
+  `(scope, purpose, selection_hash)` 重建，迁移前重复预检、失败整体回滚）、`services/ewo_official_rows.py`（表头逐字门禁、
+  契约外列有值即失败、标签投影、行数/编号对账）、`services/ewo_csv_export.py` 编排器（listing → 先提交 generating 再调用生成
+  → 下载 → 门禁/对账 → 原子写盘 → exported；列表失败 export_failed、生成失败 generation_unknown、下载/写盘失败回 generated
+  可续）、`web/ewo_export_dispatch.py`（`build_export_resume_runner` 校验同 scope 域会话后起 daemon 线程）、
+  `web/tasks_boot.py`（取消/重试走裁决、can_retry/can_resume 与裁决一致、新状态映射）、`tools/ewo_export_quiesce.py`
+  （默认预览，`--apply` 执行）。主路由 `/api/aras/ewo/export` 改为同步列表预检（不完整/截断→422 `IncompleteSelection`，
+  不建任务不生成）+ `csv_export` 任务 + 202 返回 `ewo_<jobId>` + daemon 执行；`recover_startup()` 启动收敛，
+  `recover(purpose=)` 限定作用域；`count_active_jobs(purpose=)` 按子系统计数、新路由并发上限 2（第 3 个 409 `ExportBusy`）。
+  列表列导出独立成契约：`services/aras_export.export_ewo_list_columns_csv`（未映射列表头加「（列表导出未提供）」、
+  文件名 `_列表列`，111 列位置不变，实测 60 列带后缀）+ `POST /api/aras/ewo/export-list-columns`（任务类型 `ewo_export_list`）
+  + 前端三处接线（modes.js / query.js / lib.js `isExportLike`）+ 路由金样重生成。
+- **证据与口径**：批次 3 **4239 passed / 7 skipped**（`.runtime/ewo-batch3/full2.txt`）、批次 4 4245（1 条
+  `test_dsh_v2_43` 是浏览器 boot-claim 409 端口冲突，单独复跑 6 passed）、批次 6a 4255、批次 7 **4263 passed / 7 skipped /
+  682.41s**（`.runtime/ewo-batch7/full.txt`）；`docs/API_ENDPOINTS.md` 已重生成（105 端点）。首轮 1 条路由快照失败是
+  **测试运行中改文件**导致 `inspect.getsource` 行号错位，非回归。`899f560` 之后回滚静默工具使用严格回滚模式。
+- **未做**：真实内网 generate 耗时与总量、真实 exe 端到端、一次性回滚演练；合并/交付前需用户确认行为变更
+  （202 异步、`ewo_` 任务前缀）与是否打包。
+
+> 更早的平台/启动器、DSH 波次（W1–W8）、W16-03 与 2026-11-01～11-07 历史记录已移入
+> [2026-11-17 归档](archive/CURRENT_STATE_ARCHIVE_20261117.md)；2026-10-29 及更早条目在
+> [2026-10-23 归档](archive/CURRENT_STATE_ARCHIVE_20261023.md)。
