@@ -5,16 +5,21 @@ from __future__ import annotations
 
 import argparse
 import ast
+import codecs
+import csv
 import hashlib
+import io
 import json
 import os
 import shutil
 import stat
 import sys
 import tempfile
-from datetime import datetime, timezone
+import zipfile
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
+from xml.sax.saxutils import escape, unescape
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -177,7 +182,7 @@ _SANITIZED_TEXT_REPLACEMENTS = (
     ("310S", "DEMO-A"),
     ("sgmw.com.cn", "example.invalid"),
 )
-_SANITIZED_FORBIDDEN_TOKENS = ("F610S", "F620S", "310S", "sgmw.com.cn")
+_SANITIZED_FORBIDDEN_TOKENS = ("F610S", "F620S", "620S", "310S", "sgmw.com.cn")
 _SANITIZED_SCRUB_FILES = frozenset({
     "core/project_status_contracts.py",
     "core/report_headers.json",
@@ -246,6 +251,33 @@ def _stage_vse_core(vse_core_dir: Path, repo: Path = ROOT, *, sanitized: bool = 
     verify_vse_core_isolation(vse_core_dir)
 
 
+def _decode_scan_text(raw: bytes) -> str:
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def _scan_text_for_leaks(
+    text: str,
+    rel: str,
+    real_personnel: Sequence[str],
+    real_roster_lines: Sequence[str],
+    real_roster_names: Sequence[str] = (),
+) -> None:
+    for token in _SANITIZED_FORBIDDEN_TOKENS:
+        if token in text:
+            raise RuntimeError(f"sanitized bundle check failed (forbidden_token): {rel}")
+    for person in real_personnel:
+        if person and person in text:
+            raise RuntimeError(f"sanitized bundle check failed (seed_personnel): {rel}")
+    for row_line in real_roster_lines:
+        if row_line in text:
+            raise RuntimeError(f"sanitized bundle check failed (roster_record): {rel}")
+    for name in real_roster_names:
+        if name and name in text:
+            raise RuntimeError(f"sanitized bundle check failed (roster_name): {rel}")
+
+
 def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
     """Fail closed if any real roster record, personnel metadata, or real model/domain leaks into a sanitized bundle."""
     orig_seeds = repo / "plugins" / "sign_daily" / "seeds"
@@ -253,6 +285,11 @@ def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
         line.strip()
         for line in (orig_seeds / "roster.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
         if line.strip()
+    ]
+    real_roster_names = [
+        line.split(",", 1)[0].strip()
+        for line in real_roster_lines
+        if line.split(",", 1)[0].strip()
     ]
     orig_seed_meta = json.loads((orig_seeds / "seed.json").read_text(encoding="utf-8-sig"))
     real_personnel = [
@@ -263,28 +300,42 @@ def verify_sanitized_bundle(bundle_root: Path, repo: Path = ROOT) -> None:
             if str(entry).strip()
         ],
     ]
+    text_suffixes = (".py", ".json", ".md", ".mjs", ".csv", ".txt", ".ps1", ".xml", ".svg")
     for path in sorted(bundle_root.rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(bundle_root).as_posix()
+        raw = path.read_bytes()
         if path.name == "roster.csv":
-            if path.read_bytes() != _SANITIZED_ROSTER_CSV:
-                raise RuntimeError(f"unsanitized roster.csv in bundle: {rel}")
+            if raw != _SANITIZED_ROSTER_CSV:
+                raise RuntimeError(f"sanitized bundle check failed (unsanitized_roster): {rel}")
         if path.name == "seed.json":
-            if path.read_bytes() != _SANITIZED_SEED_JSON:
-                raise RuntimeError(f"unsanitized seed.json in bundle: {rel}")
-        if path.suffix.lower() not in (".py", ".json", ".md", ".mjs", ".csv", ".txt", ".ps1"):
+            if raw != _SANITIZED_SEED_JSON:
+                raise RuntimeError(f"sanitized bundle check failed (unsanitized_seed_meta): {rel}")
+        suffix = path.suffix.lower()
+        if suffix == ".xlsx":
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    for member in sorted(zf.namelist()):
+                        if not member.lower().endswith(".xml"):
+                            continue
+                        xml_text = _decode_scan_text(zf.read(member))
+                        _scan_text_for_leaks(
+                            xml_text, f"{rel}!{member}", real_personnel, real_roster_lines, real_roster_names,
+                        )
+                        unescaped = unescape(xml_text)
+                        if unescaped != xml_text:
+                            _scan_text_for_leaks(
+                                unescaped, f"{rel}!{member}", real_personnel, real_roster_lines, real_roster_names,
+                            )
+            except zipfile.BadZipFile:
+                raise RuntimeError(f"sanitized bundle check failed (unreadable_xlsx): {rel}") from None
             continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        for token in _SANITIZED_FORBIDDEN_TOKENS:
-            if token in text:
-                raise RuntimeError(f"forbidden real token {token!r} in sanitized bundle file: {rel}")
-        for person in real_personnel:
-            if person and person in text:
-                raise RuntimeError(f"real seed personnel name leaked in sanitized bundle file: {rel}")
-        for row_line in real_roster_lines[:50]:
-            if row_line in text:
-                raise RuntimeError(f"real roster record leaked in sanitized bundle file: {rel}")
+        if suffix not in text_suffixes:
+            continue
+        text = _decode_scan_text(raw)
+        check_names = real_roster_names if (suffix in (".csv", ".txt") or rel.startswith("samples/")) else ()
+        _scan_text_for_leaks(text, rel, real_personnel, real_roster_lines, check_names)
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -507,6 +558,206 @@ def _swap_batch(items: Sequence[tuple[Path, Path]], backup_parent: Path) -> None
     shutil.rmtree(backup_root)
 
 
+def _col_letters(index: int) -> str:
+    out = ""
+    n = index + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def _write_plain_xlsx(path: Path, headers: Sequence[str], records: Sequence[dict]) -> None:
+    rows = [list(headers)] + [[record.get(col, "") for col in headers] for record in records]
+    row_xml = []
+    for r_idx, row in enumerate(rows, start=1):
+        cells = []
+        for c_idx, val in enumerate(row):
+            if val is None or val == "":
+                continue
+            ref = f"{_col_letters(c_idx)}{r_idx}"
+            cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escape(str(val))}</t></is></c>')
+        row_xml.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(row_xml)}</sheetData></worksheet>'
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        'Target="worksheets/sheet1.xml"/></Relationships>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/></Relationships>'
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>'
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in (
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", root_rels),
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", wb_rels),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ):
+            info = zipfile.ZipInfo(name, date_time=(2026, 12, 2, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, data.encode("utf-8"))
+    path.write_bytes(buf.getvalue())
+
+
+def _write_utf16_txt(path: Path, headers: Sequence[str], records: Sequence[dict]) -> None:
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, delimiter="\t")
+    writer.writerow(headers)
+    writer.writerows([record.get(col, "") for col in headers] for record in records)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(out.getvalue().encode("utf-16"))
+
+
+def _generate_synthetic_samples(samples_dir: Path, repo: Path) -> None:
+    """Deterministically generate pure synthetic DEMO samples (zero real business data)."""
+    from services.agent_cli.sign_fixture import fixture
+    from services.tdc_official_rows import official_contract_headers, variant_file_headers
+
+    samples_dir.mkdir(parents=True, exist_ok=True)
+    tdc_headers = official_contract_headers("data_model")
+    ibom_headers = variant_file_headers("data_model", "ibom")
+
+    # 1) TDC UTF-16 TXT & matching plain XLSX (DEMO-A, 2026-11-24).
+    source, _, _ = fixture(date(2026, 11, 24))
+    _write_utf16_txt(samples_dir / "demo_sign_report_utf16.txt", tdc_headers, source.records)
+    _write_plain_xlsx(samples_dir / "demo_sign_report_plain.xlsx", tdc_headers, source.records)
+
+    # 2) r6 independent synthetic iBOM anchor: 5 upstream distinct serials, 4 active flows, totalRate=75.0%.
+    ibom_anchor_rows = [
+        {
+            "序号": idx, "流水单号": f"DEMO-{idx}", "零件号": f"P-{idx}", "项目/车型": "DEMO-A",
+            "状态": st, "申请日期": "2026-11-24", "造型": "合成甲",
+            "车身": "合成甲" if st == "已发布" else "合成甲(未签)",
+            "加签人员": "合成乙", "待审批人员": "合成甲" if st == "审批中" else "",
+            "应签人数": 99, "已签人数": 0,
+        }
+        for idx, st in enumerate(("草稿", "退回", "审批中", "已发布", "取消"), 1)
+    ]
+    _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_plain.xlsx", ibom_headers, ibom_anchor_rows)
+
+    # 3) r7 realistic-shape synthetic iBOM D1 / D2 / wrong-project baseline samples.
+    real_proj = "DEMO/A [CKD], 总成"
+    d1_rows = [
+        {
+            "序号": 1, "流水单号": "3D-20261201-001", "零件号": "2450123456", "零件名称": "普通支架",
+            "项目/车型": real_proj, "状态": "审批中", "申请日期": "2026-11-23",
+            "造型": "演示甲01(未签)", "待审批人员": "演示甲01", "应签人数": 1, "已签人数": 0,
+        },
+        {
+            "序号": 2, "流水单号": "3D-20261201-001", "零件号": "2450129999", "零件名称": "普通支架",
+            "项目/车型": "OTHER/B [CKD]", "状态": "审批中", "申请日期": "2026-11-23",
+            "造型": "演示隔离(未签)", "待审批人员": "演示隔离", "应签人数": 1, "已签人数": 0,
+        },
+    ]
+    d2_rows = [
+        {
+            "序号": 1, "流水单号": "3D-20261201-001", "零件号": "2450123456", "零件名称": "普通支架",
+            "项目/车型": real_proj, "状态": "已发布", "申请日期": "2026-11-23",
+            "造型": "演示甲01", "待审批人员": "", "应签人数": 1, "已签人数": 1,
+        },
+        {
+            "序号": 2, "流水单号": "IBOM-20261202-001", "零件号": "2450123456", "零件名称": "普通支架",
+            "项目/车型": real_proj, "状态": "审批中", "申请日期": "2026-11-24",
+            "造型": "演示甲01(未签)", "待审批人员": "演示甲01", "应签人数": 1, "已签人数": 0,
+        },
+        {
+            "序号": 3, "流水单号": "202612010001", "零件号": "2450123457", "零件名称": "普通支架",
+            "项目/车型": real_proj, "状态": "审批中", "申请日期": "2026-11-24",
+            "车身": "演示甲02(未签)", "待审批人员": "演示甲02", "应签人数": 1, "已签人数": 0,
+        },
+    ]
+    for idx in range(3, 13):
+        owner = f"演示甲{idx:02d}"
+        d2_rows.append({
+            "序号": idx + 1, "流水单号": f"IBOM-20261202-{idx:03d}", "零件号": f"24501234{idx:02d}",
+            "零件名称": "普通支架", "项目/车型": real_proj, "状态": "审批中", "申请日期": "2026-11-24",
+            "总装": f"{owner}(未签)", "待审批人员": owner, "应签人数": 1, "已签人数": 0,
+        })
+    wrong_proj_rows = [d1_rows[1]]
+    _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_realistic_d1.xlsx", ibom_headers, d1_rows)
+    _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_realistic_d2.xlsx", ibom_headers, d2_rows)
+    _write_plain_xlsx(samples_dir / "demo_sign_report_ibom_wrong_proj.xlsx", ibom_headers, wrong_proj_rows)
+
+    # 4) WorkPackage sample nudge plan.
+    _copy_exact(
+        repo / "tools" / "aipro" / "workpackages" / "vse-sign-daily-digest" / "examples" / "nudge_plan.sample.json",
+        samples_dir / "nudge_plan.sample.json",
+    )
+
+
+def _stage_skills_and_wp(staging_root: Path, repo: Path, *, sanitized: bool = False) -> tuple[tuple[str, Path, str], ...]:
+    skills_stage = staging_root / "skills"
+    wps_stage = staging_root / "workpackages"
+
+    skill_specs = (
+        ("vse-sign-daily", repo / "skills" / "vse-sign-daily" / "SKILL.md", "0.2.0"),
+        ("vse-project-deliverables", repo / "skills" / "vse-deliverables" / "SKILL.md", "0.2.0"),
+    )
+    for skill_name, skill_md, version in skill_specs:
+        target = skills_stage / skill_name
+        if sanitized:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "SKILL.md").write_bytes(_scrub_sanitized_bytes(skill_md.read_bytes()))
+        else:
+            _copy_exact(skill_md, target / "SKILL.md")
+        _copy_exact(repo / "tools" / "aipro" / "vse_runtime.mjs", target / "scripts" / "vse_runtime.mjs")
+        _copy_exact(repo / "tools" / "aipro" / "vse_run.mjs", target / "scripts" / "vse_run.mjs")
+        _stage_vse_core(target / "scripts" / "vse_core", repo=repo, sanitized=sanitized)
+        _write_bundle_manifest(target, skill_name, version)
+
+    wp_src = repo / "tools" / "aipro" / "workpackages" / "vse-sign-daily-digest"
+    wp_target = wps_stage / "vse-sign-daily-digest"
+    for item in sorted(wp_src.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(wp_src)
+        if "__pycache__" in rel.parts or rel.parts[0].startswith(".selftest"):
+            continue
+        if sanitized and item.suffix.lower() in (".json", ".md"):
+            dst = wp_target / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(_scrub_sanitized_bytes(item.read_bytes()))
+        else:
+            _copy_exact(item, wp_target / rel)
+    _copy_exact(repo / "tools" / "aipro" / "vse_runtime.mjs", wp_target / "scripts" / "vse_runtime.mjs")
+    _stage_vse_core(wp_target / "scripts" / "vse_core", repo=repo, sanitized=sanitized)
+    wp_meta = json.loads((wp_src / "workpackage.json").read_text(encoding="utf-8"))
+    _write_bundle_manifest(wp_target, wp_meta["id"], wp_meta["version"])
+    return skill_specs
+
+
 def build_all(out_dir: Path = DEFAULT_OUT, repo: Path = ROOT, *, sanitized: bool = False) -> Path:
     repo = Path(repo).resolve()
     out_dir = Path(os.path.abspath(out_dir))
@@ -516,43 +767,9 @@ def build_all(out_dir: Path = DEFAULT_OUT, repo: Path = ROOT, *, sanitized: bool
 
     staging_root = Path(tempfile.mkdtemp(prefix=".aipro-build-", dir=out_dir.parent))
     try:
+        skill_specs = _stage_skills_and_wp(staging_root, repo, sanitized=sanitized)
         skills_stage = staging_root / "skills"
-        wps_stage = staging_root / "workpackages"
-
-        skill_specs = (
-            ("vse-sign-daily", repo / "skills" / "vse-sign-daily" / "SKILL.md", "0.2.0"),
-            ("vse-project-deliverables", repo / "skills" / "vse-deliverables" / "SKILL.md", "0.2.0"),
-        )
-        for skill_name, skill_md, version in skill_specs:
-            target = skills_stage / skill_name
-            if sanitized:
-                target.mkdir(parents=True, exist_ok=True)
-                (target / "SKILL.md").write_bytes(_scrub_sanitized_bytes(skill_md.read_bytes()))
-            else:
-                _copy_exact(skill_md, target / "SKILL.md")
-            _copy_exact(repo / "tools" / "aipro" / "vse_runtime.mjs", target / "scripts" / "vse_runtime.mjs")
-            _copy_exact(repo / "tools" / "aipro" / "vse_run.mjs", target / "scripts" / "vse_run.mjs")
-            _stage_vse_core(target / "scripts" / "vse_core", repo=repo, sanitized=sanitized)
-            _write_bundle_manifest(target, skill_name, version)
-
-        wp_src = repo / "tools" / "aipro" / "workpackages" / "vse-sign-daily-digest"
-        wp_target = wps_stage / "vse-sign-daily-digest"
-        for item in sorted(wp_src.rglob("*")):
-            if not item.is_file():
-                continue
-            rel = item.relative_to(wp_src)
-            if "__pycache__" in rel.parts or rel.parts[0].startswith(".selftest"):
-                continue
-            if sanitized and item.suffix.lower() in (".json", ".md"):
-                dst = wp_target / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_bytes(_scrub_sanitized_bytes(item.read_bytes()))
-            else:
-                _copy_exact(item, wp_target / rel)
-        _copy_exact(repo / "tools" / "aipro" / "vse_runtime.mjs", wp_target / "scripts" / "vse_runtime.mjs")
-        _stage_vse_core(wp_target / "scripts" / "vse_core", repo=repo, sanitized=sanitized)
-        wp_meta = json.loads((wp_src / "workpackage.json").read_text(encoding="utf-8"))
-        _write_bundle_manifest(wp_target, wp_meta["id"], wp_meta["version"])
+        wp_target = staging_root / "workpackages" / "vse-sign-daily-digest"
 
         if sanitized:
             verify_sanitized_bundle(staging_root, repo=repo)
@@ -578,17 +795,86 @@ def build_all(out_dir: Path = DEFAULT_OUT, repo: Path = ROOT, *, sanitized: bool
             shutil.rmtree(staging_root, ignore_errors=True)
 
 
+def build_deploy_bundle(zip_path: Path, repo: Path = ROOT, *, sanitized: bool = False) -> tuple[Path, str]:
+    """Assemble a complete self-contained deployment ZIP from an empty staging allowlist."""
+    repo = Path(repo).resolve()
+    zip_path = Path(os.path.abspath(zip_path))
+    _check_output_parents(zip_path.parent)
+    _check_output_path(zip_path, directory=False)
+    _validate_out_dir(zip_path.parent, repo)
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+
+    staging_root = Path(tempfile.mkdtemp(prefix=".aipro-deploy-", dir=zip_path.parent))
+    tmp_zip = staging_root.parent / f".{zip_path.name}.tmp"
+    try:
+        _stage_skills_and_wp(staging_root, repo, sanitized=sanitized)
+        guide_pairs = (
+            (repo / "docs" / "AIPRO_ZERO_TO_ONE_DEPLOY_GUIDE.md", staging_root / "00_从零开始部署与验收操作指引.md"),
+            (repo / "docs" / "AIPRO_PROD_ACCEPTANCE_GUIDE.md", staging_root / "01_完整生产验收规范.md"),
+        )
+        for src_doc, dst_doc in guide_pairs:
+            if sanitized:
+                dst_doc.write_bytes(_scrub_sanitized_bytes(src_doc.read_bytes()))
+            else:
+                _copy_exact(src_doc, dst_doc)
+
+        _copy_exact(repo / "tools" / "aipro" / "run_prod_smoke.ps1", staging_root / "run_prod_smoke.ps1")
+        _copy_exact(
+            repo / "tools" / "aipro" / "verify_ibom_connector_xlsx.mjs",
+            staging_root / "verify_ibom_connector_xlsx.mjs",
+        )
+        _copy_exact(
+            repo / "schemas" / "agent_cli_aipro_v1.schema.json",
+            staging_root / "schemas" / "agent_cli_aipro_v1.schema.json",
+        )
+        _generate_synthetic_samples(staging_root / "samples", repo)
+
+        if sanitized:
+            verify_sanitized_bundle(staging_root, repo=repo)
+
+        _write_sha256sums(staging_root)
+
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in sorted(staging_root.rglob("*")):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(staging_root).as_posix()
+                info = zipfile.ZipInfo(rel, date_time=(2026, 12, 2, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zf.writestr(info, item.read_bytes())
+
+        zip_sha = _sha256_bytes(tmp_zip.read_bytes())
+        os.replace(tmp_zip, zip_path)
+        sha_path = Path(str(zip_path) + ".sha256")
+        sha_path.write_text(f"{zip_sha}  {zip_path.name}\n", encoding="utf-8")
+        return zip_path, zip_sha
+    finally:
+        if tmp_zip.exists():
+            tmp_zip.unlink()
+        if staging_root.exists():
+            shutil.rmtree(staging_root, ignore_errors=True)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT), help="Output directory (default: dist/aipro)")
+    parser.add_argument(
+        "--deploy-zip",
+        default="",
+        help="Assemble a complete self-contained deployment ZIP (skills, WP, guides, smoke, verifier, samples, SHA256SUMS)",
+    )
     parser.add_argument(
         "--sanitized",
         action="store_true",
         help="Build a partner-handoff sanitized bundle replacing real roster seeds and real model literals",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    built = build_all(Path(args.out_dir), sanitized=args.sanitized)
     mode = "sanitized partner" if args.sanitized else "internal production"
+    if args.deploy_zip:
+        built_zip, digest = build_deploy_bundle(Path(args.deploy_zip), sanitized=args.sanitized)
+        print(f"Built AI Pro {mode} deploy ZIP at: {built_zip} (sha256={digest})")
+        return 0
+    built = build_all(Path(args.out_dir), sanitized=args.sanitized)
     print(f"Built AI Pro {mode} packages at: {built}")
     return 0
 

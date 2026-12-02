@@ -11,7 +11,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .contract import BUDGETS, Failure, display, invalid
+from .contract import BUDGETS, Failure, invalid, output_segment_safe
 from .paths import REPO, check_local, check_path, hold_directories, installation_root, is_bundled, relative_parts, workspace
 
 FILES = {
@@ -28,7 +28,7 @@ class Output:
 
 def validate_output(value, root):
     parts = relative_parts(value)
-    if any(display(part, 120) != part for part in parts):
+    if any(not output_segment_safe(part) for part in parts):
         raise invalid("unsafe_path")
     try:
         cwd = workspace()

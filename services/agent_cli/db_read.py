@@ -12,6 +12,8 @@ from core.form_snapshot_rows import decode_form_snapshot_row
 from .contract import BUDGETS, Failure
 from .paths import hold_database
 
+LONG_CYCLE_CONCLUSION_TABLE = "p_sign_daily_long_cycle_conclusion"
+
 COLUMNS = {
     "sqlite_master": ("name", "type", "tbl_name", "sql"),
     "sqlite_schema": ("name", "type", "tbl_name", "sql"),
@@ -20,9 +22,7 @@ COLUMNS = {
         "project_id", "job_id", "business_date", "generated_at", "data_date",
         "export_blocked", "status_gate_json", "result_json",
     ),
-    "p_sign_daily_long_cycle_conclusions": (
-        "project", "part_key", "include",
-    ),
+    LONG_CYCLE_CONCLUSION_TABLE: ("project", "part_key", "include"),
     "deliverable_form_snapshots": (
         "id", "snapshot_key", "form_key", "report_type", "snapshot_at", "row_count", "schema_json", "summary_json",
     ),

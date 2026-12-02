@@ -19,6 +19,7 @@ const useFixture = argv.includes('--fixture') || !arg('file', '');
 const fileArg = arg('file', '');
 const baseArg = arg('baseline', '');
 const baseDate = arg('baseline-date', '');
+const conclusionsArg = arg('conclusions', '');
 const explicitOut = arg('out', '');
 const outRoot = path.resolve(explicitOut || path.join(root, '.selftest'));
 const nudgeArg = arg('nudge', '');
@@ -55,6 +56,9 @@ if (!useFixture) {
   if (baseArg) {
     snapshots.push({ role: 'baseline_file', snapshotPath: path.resolve(baseArg) });
     inputValues.baseline_date = baseDate;
+  }
+  if (conclusionsArg) {
+    snapshots.push({ role: 'conclusions_file', snapshotPath: path.resolve(conclusionsArg) });
   }
 }
 

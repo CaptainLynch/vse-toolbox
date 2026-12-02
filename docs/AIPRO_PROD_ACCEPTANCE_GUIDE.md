@@ -1,7 +1,7 @@
 # VSE-Toolbox 嵌入 IDC AI Pro — 生产环境（C1）验收测试方案与操作指引
 
-> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（已通过 `gpt-6.2-astra` 架构与安全评审并完成全部 P0/P1/P2 整改）。
-> **安全与数据分级边界**：本规范覆盖两类分发包——**内部生产包**（`samples/` 仅含 `DEMO-A` 合成样本，内核含公司内部 784 人花名册种子，**仅限内部授权终端**）与**产品侧脱敏联调包**（`--sanitized` 构建，已替换全部真实花名册与车型示例，用于外部/跨团队宿主联调）。两类包均**不含任何公司凭据、不触碰 iBOM/Aras/TDC/帆软登录接口、不写本机 VSE 数据库**。
+> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（`r7` 生产表单直测版，已按 `gpt-6.2-astra` 架构规格完成 W1–W4 全部整改与双包脱敏校验）。
+> **安全与数据分级边界**：本规范覆盖两类独立组装的分发包——**内部生产包**（`samples/` 仅含 `DEMO` 合成样本，内核含公司内部 784 人花名册种子，**仅限内部授权终端**）与**产品侧脱敏联调包**（`--sanitized` 构建，已替换全部真实花名册与车型示例并经全量名册/UTF-16/文档/XLSX-XML 泄漏阻断校验，用于外部/跨团队宿主联调）。两类包均**不含任何公司凭据、不触碰 iBOM/Aras/TDC/帆软登录接口、不写本机 VSE 数据库**。
 
 ---
 
@@ -25,8 +25,8 @@
 ## 二、测试前置条件
 
 1. **解压方式（重要！）**：
-   - 解压到独立工作目录，保留包内结构。
-   - **不要**解压到 `skills/`、`.agents/`、`.codex/` 或 `VSE-Toolbox` 安装/数据目录内部。
+   - 解压到独立**本地普通目录**，保留包内结构。
+   - **不要**解压到 `skills/`、`.agents/`、`.codex/`、`VSE-Toolbox` 安装/数据目录内部，以及 OneDrive/云盘同步目录、符号链接/联接点或映射网络盘。
 2. **确认 IDC AI Pro 环境**：
    - 默认路径：`D:\IDC AI PRO\resources\bin\node.exe`（若安装路径不同，在脚本命令中通过 `-NodeExe` 指定）；
    - 受管 Python 组件目录：`%LOCALAPPDATA%\idc_ai_pro\runtime\components\python-core\`（兼容旧路径 `python\`，以及 `python-graphics`、`python-office-com`）。

@@ -42,13 +42,13 @@ import json
 import sys
 import zipfile
 from pathlib import Path
+from services.agent_cli.paths import check_local, read_file
 from services.agent_cli.sign_modules import leaf
 
 limit = 15 * 1024 * 1024
 try:
-    with Path(sys.argv[1]).open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit or not data.startswith(b"PK\x03\x04"):
+    data = read_file(check_local(Path(sys.argv[1])), limit)
+    if not data.startswith(b"PK\x03\x04"):
         raise ValueError()
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         members = archive.infolist()
@@ -77,7 +77,7 @@ try:
         columns=47,
         rows=len(rows),
         distinctNonEmptySerialCount=len(serials),
-        reconciledWithUpstream=expected is not None,
+        reconciledWithUpstream=bool(ok and expected is not None),
         bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
         ok=ok,

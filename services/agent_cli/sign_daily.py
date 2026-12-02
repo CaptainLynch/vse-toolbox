@@ -10,7 +10,7 @@ from core.time_rules import now_utc, to_beijing
 from services.form_search import snapshot_schema
 from services.tdc_text_rows import ENCODING_GBK, text_encoding_label
 
-from .contract import BUDGETS, Failure, display, identifier, invalid, result, take
+from .contract import BUDGETS, Failure, display, identifier, invalid, result, serial_identifier, sign_project_display, take
 from .db_read import FORM_TABLES, form_rows, form_snapshots, json_value, read_snapshot
 from .paths import read_txt, resolve_data_source
 from .sign_fixture import MemoryBaseline, fixture
@@ -278,7 +278,7 @@ def _progress(raw, reply, limit):
             raise blocked("scope_unverified")
         if type(entry.get("remainingNow")) is not int or not _iso_day(raw.get("baseDate")):
             raise blocked("scope_unverified")
-        items.append({"serial": identifier(entry["serial"]), "kind": kind, **{key: entry[key] for key in fields[:2]},
+        items.append({"serial": serial_identifier(entry["serial"]), "kind": kind, **{key: entry[key] for key in fields[:2]},
                       "change": entry["change"]})
     items.sort(key=lambda item: (item["kind"] == "unchanged", -abs(item["change"] or 0), item["serial"] or ""))
     regress = [
@@ -294,7 +294,7 @@ def _flows(raw, thresholds):
     mail = leaf("mail")
     groups, overdue = {}, []
     for row in raw:
-        serial, stage = identifier(row.get("serial")), display(row.get("stage"))
+        serial, stage = serial_identifier(row.get("serial")), display(row.get("stage"))
         days = row.get("days")
         if type(days) is not int:
             days = None
@@ -323,11 +323,25 @@ def _source_counts(raw, expected_total=None):
     return None
 
 
+def build_full_owner_groups(raw_flows, thresholds):
+    """Build complete deterministic (owner, area) -> items projection before stdout slicing."""
+    groups, overdue = _flows(raw_flows, thresholds)
+    owner_groups = []
+    for (owner, area), entries in groups:
+        items = sorted(entries.values(), key=lambda item: (-(item["days"] or 0), item["serial"] or ""))
+        owner_groups.append({
+            "owner": owner, "area": area, "flowCount": len(items), "total": len(items),
+            "returned": len(items), "items": items,
+        })
+    return owner_groups, overdue
+
+
 def project_sign_report(raw, scope, request):
     params, source = request.params, request.source
     reply = result(request.command, source)
+    project = sign_project_display(params.project)
     scope = {
-        "projects": [identifier(params.project)],
+        "projects": [project],
         "departments": [display(item) for item in scope.get("departments", []) if display(item)],
         "watchlistOnly": scope.get("watchlistOnly", False),
         "coverage": raw.get("coverage") if raw.get("coverage") in ("all", "watchlist") else None,
@@ -344,16 +358,18 @@ def project_sign_report(raw, scope, request):
     progress, regress = _progress(raw.get("progress"), reply, params.limit)
     if "progress" not in raw:
         reply["meta"]["warnings"].append("progress_unavailable")
-    groups, overdue = _flows(raw.get("flows", []), thresholds)
-    owner_groups = []
-    for (owner, area), entries in groups:
-        items = sorted(entries.values(), key=lambda item: (-(item["days"] or 0), item["serial"] or ""))
-        owner_groups.append({
-            "owner": owner, "area": area, "flowCount": len(items), "total": len(items),
-            "returned": min(len(items), params.limit), "items": items[:params.limit],
-        })
+    full_owner_groups, overdue = build_full_owner_groups(raw.get("flows", []), thresholds)
+    owner_groups = [
+        {
+            "owner": group["owner"], "area": group["area"],
+            "flowCount": group["flowCount"], "total": group["total"],
+            "returned": min(len(group["items"]), params.limit),
+            "items": list(group["items"][:params.limit]),
+        }
+        for group in full_owner_groups
+    ]
     data = {
-        "project": identifier(params.project), "businessDate": params.business_date.isoformat(),
+        "project": project, "businessDate": params.business_date.isoformat(),
         "dataDate": raw["dataDate"], "snapshotAt": display(raw.get("snapshotAt")),
         "stale": raw.get("stale") is True, "scope": scope,
         "summary": summary, "baseline": _metrics(raw.get("baseline")), "delta": _metrics(raw.get("delta")),

@@ -1,9 +1,9 @@
-# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r6 明文离线 + Phase 2 复核闭环版）
+# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r7 真实表单直测版）
 
-> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（已闭环 6.2 Astra r5 复核全部 P0/P1/P2 项及 Phase 2 离线只读预检 `sign-daily inspect` + 人工长周期复核确认 `--conclusions-file` 闭环）。
+> **适用版本**：`vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0、`vse-sign-daily-digest` v0.1.0（`r7` 在 `r6` 基础上补齐 6 项真实生产表单核心修复与 5 项运行时/双包门禁加固：桌面单数结论表 `p_sign_daily_long_cycle_conclusion` 只读复用、256 码点项目全称含 `/,[]`、真实业务单号/10 位零件号/日期目录零误遮蔽、`inspect` 摘要绑定只读分页、全量 MD 待签清单与基线未覆盖显式告警、WorkPackage `fullOwnerGroups` 与 BOM 兼容、核验器路径与对账口径统一及全量脱敏扫描）。
 > **数据分级与外发边界（P0 必读）**：
-> - **内部生产部署包（`vse-aipro-deploy-*-r6.zip`）**：`samples/` 仅含 `DEMO-A` 纯合成演示样本，内核 `vse_core` **零网络、零公司凭据、零 DPAPI、不写本机数据库**；但内核 `seeds/` 内嵌了公司内部 **784 人责任工程师花名册与规则种子**（离线科室归属计算必需），因此**仅限公司内部授权终端安装，严禁直接外发给外部或未授权第三方**。
-> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r6.zip`）**：由 `python tools/build_aipro_pkgs.py --sanitized` 生成，已彻底替换花名册与契约车型示例为纯合成数据并经自动泄漏阻断校验，**仅用于跨团队/产品侧 WorkPackage 与宿主联调，不可用于生产科室归属统计**。
+> - **内部生产部署包（`vse-aipro-deploy-*-r7.zip`）**：`samples/` 仅含 `DEMO` 纯合成演示样本，内核 `vse_core` **零网络、零公司凭据、零 DPAPI、不写本机数据库**；但内核 `seeds/` 内嵌了公司内部 **784 人责任工程师花名册与规则种子**（离线科室归属计算必需），因此**仅限公司内部授权终端安装，严禁直接外发给外部或未授权第三方**。
+> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r7.zip`）**：由 `python tools/build_aipro_pkgs.py --sanitized --deploy-zip ...` 从独立空暂存目录按白名单组装，彻底替换花名册与契约车型示例并经全量花名册/UTF-16/文档/XLSX-XML 泄漏阻断校验，**仅用于跨团队/产品侧 WorkPackage 与宿主联调，不可用于生产科室归属统计**。
 
 ---
 
@@ -28,9 +28,9 @@
 
 ### Step 0：解压校验与清理旧版重复技能（强烈建议先做）
 
-1. **完整解压**：
-   - 将本压缩包完整解压到全新独立目录（例如 `D:\vse-aipro-deploy-20261201\`）；
-   - **禁止**解压到 `skills/`、`.agents/`、`.codex/` 或 `VSE-Toolbox` 安装/数据目录内部。
+1. **完整解压（普通本地目录，避开云盘与网盘）**：
+   - 将本压缩包完整解压到全新独立的**本地普通目录**（例如 `D:\vse-aipro-deploy-20261202\`）；
+   - **禁止**解压到 `skills/`、`.agents/`、`.codex/`、`VSE-Toolbox` 安装/数据目录内部，以及 OneDrive/云盘同步目录、Windows 符号链接/联接点或映射网络盘（受安全路径策略保护，重解析点与网盘会被 `exit 21 / unsafe_path` 拒绝）。
 2. **清理旧版重复技能（避免 AI-pro 路由到旧版 — 重要实测提示）**：
    - **实测坑点**：IDC AI Pro 工作台的「保存技能」**不会**覆盖同名技能，而是会新建一个随机 ID 目录（如 `skill-df54cd40…`，界面显示名仍为「3D单签署日报」「项目概览与六类交付物」）。
    - 若本机「我的技能」中已装过旧版 `vse-sign-daily` / `vse-deliverables` / `vse-project-deliverables`，必须先完整备份旧目录，再彻底删除全部旧目录；装完新版后按技能名称、版本号及实际 `vse_run.mjs` 路径确认仅保留这 **2 个** v0.2.0 技能、无重复条目。
@@ -93,9 +93,9 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 
 输入包含保护容器时，签署日报返回退出码 13 和 `protected_workbook`。使用策略允许直接读取的导出文件继续。
 
-## 三、从 iBOM 连接器导出生成日报（Step 5 — 含 Phase 2 预检与人工长周期复核闭环）
+## 三、从 iBOM / TDC 真实生产表单生成日报（Step 5 — 含 r7 分页预检、连续两天基线与完整催办闭环）
 
-r6 内置 iBOM 官方 47 列适配、多行签署冲突阻断、基线同等门禁，以及离线只读预检 `sign-daily inspect` 与人工确认 `--conclusions-file` 闭环。将已授权连接器 `downloadArtifact` 返回的实际相对路径作为输入，保留「序号」表头：
+r7 内置 iBOM 官方 47 列适配、多行签署冲突阻断、基线同等门禁、256 码点项目全称（支持 `/`、`,`、`[]` 等）、真实业务单号/10 位零件号零误遮蔽、大集合摘要绑定分页预检（`--review-offset` + `--review-digest`）、全量责任人 Markdown 催办清单及基线未覆盖显式告警。将已授权连接器 `downloadArtifact` 落盘到受管本地普通目录的实际相对路径作为输入，保留「序号」表头：
 
 ```powershell
 $NodeExe = if ($env:IDC_AI_MANAGED_NODE) { $env:IDC_AI_MANAGED_NODE } else { 'D:\IDC AI PRO\resources\bin\node.exe' }
@@ -104,23 +104,26 @@ Set-Location -LiteralPath $AgentWorkspace
 
 # 1) 只读预检：列出表内精确项目名与单数（可用 --project-filter 按关键字筛选，但不自动代选）
 & $NodeExe $runner sign-daily inspect --business-date 2026-12-02 `
-  --input-file artifacts/ibom-export.xlsx --project-filter 310S
+  --input-file artifacts/ibom-export.xlsx --project-filter DEMO
 
-# 2) 选中用户确认后的完整项目名，查询待人工复核的长周期件清单（可选加 --data-root 读取桌面 VSE 已有结论供参考）
+# 2) 选中用户确认后的完整项目名，查询待人工复核的长周期件清单（可选加 --data-root 只读复用桌面 VSE 既有结论）
+#    若候选过多返回 13 / output_budget_exceeded，追加 --review-offset 0 分页拉取，后续页带 --review-digest <reviewDigest>
 & $NodeExe $runner sign-daily inspect --business-date 2026-12-02 `
   --input-file artifacts/ibom-export.xlsx --project "<表内「项目/车型」列完整原值>"
 
 # 3) 若 readyToShow=true 直接出日报；若 reviewItems 非空，由用户逐项确认纳入/排除并保存确认 JSON 后带 --conclusions-file 出日报
 & $NodeExe $runner sign-daily show --project "<表内「项目/车型」列完整原值>" --business-date 2026-12-02 `
   --input-file artifacts/ibom-export.xlsx --conclusions-file review-confirmed.json `
-  --charts --summary-md --remind --out-dir daily-ibom
+  --charts --summary-md --remind --out-dir daily-20261202-01
 ```
 
-> **三项 fail-closed 门禁说明**：① `--project` 须与报表「项目/车型」列**全文精确一致**（仅填简码返回 `exit 11 / scope_absent`）；② 未经确认的候选长周期件（含参与对比的基线文件）一律返回 `exit 13 / blocked / long_cycle_review`，确认文件缺项、多出项、重复项、换文件/换基线/换规则或缺失宿主回执（若配置 `IDC_AI_HUMAN_RECEIPT_KEY`）一律返回 `exit 13 / blocked / conclusions_unverified`；③ 同单多行 iBOM 签署状态冲突或数字状态码（含基线）一律阻断导出。
+> **三项 fail-closed 门禁说明**：① `--project` 须与报表「项目/车型」列**全文精确一致**（支持 256 码点含 `/`、`,`、`[]`，仅填简码返回 `exit 11 / scope_absent`）；② 未经确认的候选长周期件（含参与对比的基线文件）一律返回 `exit 13 / blocked / long_cycle_review`，确认文件缺项、多出项、重复项、换文件/换基线/换规则或缺失宿主回执（若配置 `IDC_AI_HUMAN_RECEIPT_KEY`）一律返回 `exit 13 / blocked / conclusions_unverified`；③ 同单多行 iBOM 签署状态冲突或数字状态码（含基线）一律阻断导出。
 
-成功返回的 `data.provenance.sourceCounts` 给出进入统计范围的去重单数（单源导入结果仅统计本次文件内的单据，不代表历史 TDC 侧无在途单）。iBOM 以角色列和加签人次计算签署指标，并在 `3D单签署进展汇总.md` 顶部标注数据来源（来源缺失或异常时明确标注「来源未记录／未核实」）。输出目录含三张 SVG、三张 PNG、汇总 Markdown 和提醒文本（离线导入不产出 `report.eml`）。需要日变化时，同一命令追加 `--baseline-file artifacts/previous.xlsx --baseline-date 2026-12-01`。
+成功返回的 `data.provenance.sourceCounts` 给出进入统计范围的去重单数（单源导入结果仅统计本次文件内的单据，不代表历史 TDC 侧无在途单）。iBOM 以角色列和加签人次计算签署指标，`3D单签署进展汇总.md` 始终展示**全部待签责任人与明细**（不受 JSON `--limit` 截断）并在顶部标注数据来源；若指定 `--baseline-file` 未覆盖当前项目，MD 与 `remind.txt` 均会显式提示「指定基线未覆盖本项目，本次仅展示当日数据。」。输出目录含三张 SVG、三张 PNG、汇总 Markdown 和提醒文本（离线导入不产出 `report.eml`）。需要连续两天日变化时，同一命令追加 `--baseline-file artifacts/previous.xlsx --baseline-date 2026-12-01`。
 
-可选核验：`& $NodeExe .\verify_ibom_connector_xlsx.mjs --file <获准直接读取的文件路径> --smart-query-total <上游总单数> --json`（严格校验 `sourceVariant == "ibom"` 且去重单号数 > 0，并标注 `reconciledWithUpstream`）。
+可选核验：`& $NodeExe .\verify_ibom_connector_xlsx.mjs --file <获准直接读取的本地明文文件路径> --smart-query-total <上游总单数> --json`（复用受管本地路径策略，严格校验 `sourceVariant == "ibom"` 且去重单号数 > 0，仅在对账一致时输出 `reconciledWithUpstream: true`）。
+
+也可在 `run_prod_smoke.ps1` 中直接附加 `-TestRealIbomXlsx "<获准本地明文文件路径>"`（可选配 `-RealProject`、`-RealUpstreamTotal`）对真实生产表单做只读冒烟核验（只输出脱敏计数与门禁状态，不落盘业务明细）。
 
 ## 四、现场部署验收回填表
 

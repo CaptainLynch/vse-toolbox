@@ -503,3 +503,25 @@ export function filterSafeStderr(rawStderr) {
   }
   return kept.length ? kept.join('\n') + '\n' : '';
 }
+
+export function readBoundedJsonFile(filePath, maxBytes = 2 * 1024 * 1024) {
+  const resolved = path.resolve(filePath);
+  const st = lstatSync(resolved, { bigint: true });
+  if (st.isSymbolicLink() || !st.isFile()) throw codedError('unsafe_path');
+  if (st.size > BigInt(maxBytes)) throw codedError('input_budget_exceeded');
+  const fd = openSync(resolved, 'r');
+  let buf;
+  try {
+    const fst = fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || !sameIdentity(st, fst) || fst.size > BigInt(maxBytes)) {
+      throw codedError('unsafe_path');
+    }
+    buf = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (buf.length > maxBytes) throw codedError('input_budget_exceeded');
+  let text = buf.toString('utf-8');
+  if (text.startsWith('\uFEFF')) text = text.slice(1);
+  return JSON.parse(text);
+}

@@ -164,6 +164,28 @@ def test_ibom_txt_provenance(tmp_path):
     assert reply["data"]["provenance"]["sourceCounts"] == {"tdc": 0, "ibom": 3}
 
 
+def test_sign_progress_preserves_business_serials(tmp_path):
+    from datetime import date
+
+    from services.agent_cli.sign_fixture import fixture
+
+    source, store, _ = fixture(date.fromisoformat(DATE))
+    serials = {"DEMO-01": "3D-20261201-001", "DEMO-02": "IBOM-20261119-01", "DEMO-03": "202612010001"}
+    for name, rows in (("source.txt", source.records), ("base.txt", store.baseline.records)):
+        write_txt(tmp_path / name, [
+            {**row, "流水单号": serials.get(row["流水单号"], row["流水单号"])} for row in rows
+        ])
+
+    code, reply = invoke(
+        tmp_path, *BASE, "--input-txt", "source.txt", "--baseline-txt", "base.txt", "--baseline-date", "2026-11-23",
+    )
+
+    assert code == 0, reply
+    data = reply["data"]
+    assert {item["serial"] for item in data["progress"]["items"]} == set(serials.values())
+    assert [item["serial"] for item in data["regressItems"]] == [serials["DEMO-01"]]
+
+
 @pytest.mark.parametrize("encoding,expected", [("utf-16", 0), ("utf-8-sig", 0), ("gbk", 21), ("utf-8", 21)])
 def test_unicode_txt_only(tmp_path, encoding, expected):
     from datetime import date

@@ -8,6 +8,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from typing import Any
 
 from core.redaction import redact_sensitive_text
 
@@ -54,6 +55,12 @@ ISO_DATE_OR_TIMESTAMP = re.compile(
     r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-5][0-9])?)?"
     r"(?!\d|-\d)"
 )
+DATED_SERIAL = re.compile(r"(?:[a-z0-9]+-)+(?P<date>[0-9]{8})-[0-9]{1,8}", re.IGNORECASE | re.ASCII)
+NUMERIC_SERIAL = re.compile(r"(?P<date>[0-9]{8})[0-9]{4}")
+DATED_OUTPUT_SEGMENT = re.compile(r"[a-z][a-z0-9_-]*-(?P<date>[0-9]{8})-[0-9]{1,4}", re.IGNORECASE | re.ASCII)
+PART_NUMBER = re.compile(r"^[1-9][0-9]{9}(?:$|(?=[ \t]+\S))")
+PART_DIRECTION_SLASH = re.compile(r"(?<=[\u3400-\u9fff])\s*/\s*(?=[\u3400-\u9fff])")
+SPLIT_MOBILE = re.compile(r"^1[3-9][0-9]{8}[ ()-]+[0-9](?![0-9])")
 
 
 class Failure(Exception):
@@ -110,11 +117,75 @@ def identifier(value):
     return clean if clean == value and clean else None
 
 
+def _field_text(value: Any, limit: int) -> bool:
+    return (
+        isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
+        and not any(unicodedata.category(ch).startswith("C") for ch in value)
+        and redact_sensitive_text(value) == value
+    )
+
+
+def sign_project_display(value: Any, *, max_len: int = 256) -> str | None:
+    if not _field_text(value, max_len):
+        return None
+    if SENSITIVE.search(value) or PHONE.search(ISO_DATE_OR_TIMESTAMP.sub(_ignore_iso_date, value)):
+        return None
+    return value
+
+
+def sign_project_text(value: str, *, max_len: int = 256) -> str:
+    project = sign_project_display(value, max_len=max_len)
+    if project is None:
+        raise invalid()
+    return project
+
+
+def _valid_business_date(match: re.Match[str]) -> bool:
+    digits = match["date"]
+    try:
+        date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+    except ValueError:
+        return False
+    return True
+
+
+def serial_identifier(value: Any, limit: int = 80) -> str | None:
+    if not _field_text(value, limit):
+        return None
+    dated = DATED_SERIAL.fullmatch(value) or NUMERIC_SERIAL.fullmatch(value)
+    if dated:
+        return value if _valid_business_date(dated) and not SENSITIVE.search(value) else None
+    return value if display(value, limit) == value else None
+
+
+def part_label(value: Any, limit: int = 80) -> str | None:
+    if not _field_text(value, limit):
+        return None
+    if SPLIT_MOBILE.match(value) or SENSITIVE.search(PART_DIRECTION_SLASH.sub(" ", value)):
+        return None
+    phone_check = PART_NUMBER.sub("\0", value)
+    if PHONE.search(ISO_DATE_OR_TIMESTAMP.sub(_ignore_iso_date, phone_check)):
+        return None
+    return value
+
+
+def output_segment_safe(segment: str, limit: int = 120) -> bool:
+    if not _field_text(segment, limit):
+        return False
+    dated = DATED_OUTPUT_SEGMENT.fullmatch(segment)
+    if dated:
+        return _valid_business_date(dated) and not SENSITIVE.search(segment)
+    return display(segment, limit) == segment
+
+
 def take(reply, name, rows, limit):
     selected = list(rows[:limit])
     reply["meta"]["lists"][name] = {"total": len(rows), "returned": len(selected), "truncated": len(selected) < len(rows)}
     reply["meta"]["truncated"] |= len(selected) < len(rows)
     return selected
+
+
+_NON_TRUNCATABLE_LISTS = frozenset({"reviewItems"})
 
 
 def encode_response(reply):
@@ -133,6 +204,8 @@ def encode_response(reply):
     while len(raw) > BUDGETS["stdoutBytes"]:
         candidates = []
         for name, meta in reply["meta"]["lists"].items():
+            if name in _NON_TRUNCATABLE_LISTS:
+                continue
             target = data
             for key in name.split("."):
                 target = target.get(key, {}) if isinstance(target, dict) else {}
@@ -270,7 +343,7 @@ def _parser():
         groups[domain] = group.add_subparsers(dest="action", required=True)
 
     report = groups["sign-daily"].add_parser("show", add_help=False, allow_abbrev=False)
-    report.add_argument("--project", required=True, type=_text)
+    report.add_argument("--project", required=True, type=sign_project_text)
     report.add_argument("--business-date", required=True, type=_date)
     mode = report.add_mutually_exclusive_group()
     mode.add_argument("--fixture", action="store_true")

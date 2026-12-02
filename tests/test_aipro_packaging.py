@@ -1988,7 +1988,7 @@ def test_workpackage_archive_reminds_before_pagination_with_actual_thresholds(tm
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1 production smoke")
 def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_path):
-    from services.agent_cli.sign_fixture import fixture
+    from tools.build_aipro_pkgs import _generate_synthetic_samples
 
     powershell = shutil.which("powershell.exe")
     if not powershell:
@@ -1999,23 +1999,7 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
     shutil.copyfile(ROOT / "tools/aipro/run_prod_smoke.ps1", smoke)
     shutil.copyfile(ROOT / "tools/aipro/verify_ibom_connector_xlsx.mjs", root / "verify_ibom_connector_xlsx.mjs")
     samples = root / "samples"
-    samples.mkdir()
-    source, _, _ = fixture(date.fromisoformat(DATE))
-    write_txt(samples / "demo_sign_report_utf16.txt", source.records, "utf-16")
-    headers = official_contract_headers("data_model")
-    _build_plain_xlsx(samples / "demo_sign_report_plain.xlsx", headers, source.records)
-    ibom_headers = ["序号", *headers[1:]]
-    ibom_rows = [
-        {"流水单号": f"DEMO-{i}", "零件号": f"P-{i}", "项目/车型": "DEMO-A", "序号": i,
-         "状态": st, "申请日期": DATE, "造型": "合成甲", "车身": "合成甲" if st == "已发布" else "合成甲(未签)",
-         "加签人员": "合成乙", "待审批人员": "合成甲" if st == "审批中" else "", "应签人数": 99, "已签人数": 0}
-        for i, st in enumerate(("草稿", "退回", "审批中", "已发布", "取消"), 1)
-    ]
-    _build_plain_xlsx(samples / "demo_sign_report_ibom_plain.xlsx", ibom_headers, ibom_rows)
-    shutil.copyfile(
-        root / "workpackages/vse-sign-daily-digest/examples/nudge_plan.sample.json",
-        samples / "nudge_plan.sample.json",
-    )
+    _generate_synthetic_samples(samples, ROOT)
     inputs = tmp_path / "user workbook directory"
     inputs.mkdir()
     workbook = inputs / "real input with spaces.xlsx"
@@ -2033,7 +2017,7 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
     ]
 
     def run_smoke(environment):
-        proc = subprocess.run(args, cwd=root, env=environment, capture_output=True, timeout=60)
+        proc = subprocess.run(args, cwd=root, env=environment, capture_output=True, timeout=90)
         reports = sorted((root / ".prod-smoke-out").glob("run-*/smoke-report.txt"), key=lambda p: p.stat().st_mtime_ns)
         assert reports, proc.stderr.decode("utf-8", errors="replace")
         return proc.returncode, reports[-1].read_text(encoding="utf-8")
@@ -2042,9 +2026,11 @@ def test_production_smoke_quotes_workbook_paths_and_leaves_inputs_untouched(tmp_
     assert rc == 0, report
     for status in (
         "PASS [C1-2a]", "PASS [C1-4a]", "PASS [C1-4a-ibom]",
-        "PASS [C1-4a-ibom-inspect]", "PASS [C1-4a-ibom-verify]", "PASS [C1-4b-block]",
+        "PASS [C1-4a-ibom-inspect]", "PASS [C1-4a-ibom-verify]",
+        "PASS [C1-4a-r7-realshape]", "PASS [C1-4b-block]",
+        "SKIP [C1-4c]", "必测检查项统计：", "可选环境项统计：",
     ):
-        assert status in report
+        assert status in report, (status, report)
 
     if not Path(r"D:\IDC AI PRO\resources\bin\node.exe").exists() and not Path(r"C:\Program Files\IDC AI PRO\resources\bin\node.exe").exists():
         no_managed_env = {k: v for k, v in env.items() if k.upper() != "IDC_AI_MANAGED_NODE"}
@@ -2087,8 +2073,195 @@ def test_sanitized_partner_bundle_strips_real_seeds_and_runs_cleanly(tmp_path):
     assert rc_s == 0
 
 
+@pytest.mark.parametrize("variant", ["tdc", "ibom"])
+@pytest.mark.parametrize("reverse_rows", [False, True])
+def test_inspect_and_show_agree_on_exact_project_buckets(tmp_path, monkeypatch, capsysbinary, variant, reverse_rows):
+    from services.agent_cli import aipro
+    from services.tdc_official_rows import variant_file_headers
+
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = _aipro_schema()
+    monkeypatch.chdir(tmp_path)
+
+    def unexpected_db_access(*args):
+        pytest.fail("offline inspect without an explicit root accessed the desktop database")
+
+    monkeypatch.setattr(aipro, "resolve_data_source", unexpected_db_access)
+    short = "A/B [CKD], 总成"
+    prefix = "长车型" * 33
+    projects = [short, prefix + "甲", prefix + "乙"]
+    serials = ("3D-20261201-001", "IBOM-20261119-01", "202612010001")
+    shared = {
+        "流水单号": serials[0], "零件号": "2450123456", "零件名称": "普通支架",
+        "状态": "审批中", "申请日期": "2026-11-01", "车身": "合成甲(未签)",
+        "待审批人员": "合成甲", "应签人数": 1, "已签人数": 0, "未签人数": 1,
+    }
+    rows = [
+        {**shared, "项目/车型": short},
+        {**shared, "项目/车型": projects[1], "车身": "合成乙(未签)", "待审批人员": "合成乙"},
+        {**shared, "项目/车型": projects[2]},
+        *[{**shared, "项目/车型": short, "流水单号": serial} for serial in serials[1:]],
+        {**shared, "项目/车型": "取消车型", "状态": "取消" if variant == "ibom" else "已废弃"},
+    ]
+    headers = variant_file_headers("data_model", variant)
+    assert len(headers) == 47
+    _build_plain_xlsx(tmp_path / "source.xlsx", headers, rows[::-1] if reverse_rows else rows)
+
+    def invoke_aipro(action, *flags):
+        code = aipro.main(["sign-daily", action, "--business-date", DATE, "--input-file", "source.xlsx", *flags])
+        reply = json.loads(capsysbinary.readouterr().out)
+        jsonschema.validate(reply, schema)
+        return code, reply
+
+    code, reply = invoke_aipro("inspect")
+    assert code == 0, reply
+    counts = {row["project"]: row for row in reply["data"]["projects"]}
+    assert set(counts) == set(projects)
+    assert len({row["selectionId"] for row in counts.values()}) == 3
+    code, reply = invoke_aipro("inspect", "--project-filter", "a/b [ckd],")
+    assert code == 0, reply
+    assert [row["project"] for row in reply["data"]["projects"]] == [short]
+    code, reply = invoke_aipro("show", "--project", "A/B")
+    assert code == 11 and reply["error"]["code"] == "scope_absent"
+
+    for project, flow_count in zip(projects, (3, 1, 1)):
+        per_source = {"tdc": 0, "ibom": 0, variant: flow_count}
+        code, reply = invoke_aipro("inspect", "--project", project)
+        assert code == 0, reply
+        assert reply["data"]["selectedProject"] == project
+        assert reply["data"]["desktopConclusionsSource"] is None
+        preview = reply["data"]["summaryPreview"]
+        assert preview["flows"] == counts[project]["flows"] == flow_count
+        assert preview["sourceCounts"] == counts[project]["sourceCounts"] == per_source
+
+        artifacts = ("--summary-md", "--remind", "--out-dir", "daily-20261202-01") if project == short else ()
+        code, reply = invoke_aipro("show", "--project", project, *artifacts)
+        assert code == 0, reply
+        data = reply["data"]
+        assert data["project"] == project and data["scope"]["projects"] == [project]
+        assert data["summary"]["total"]["flows"] == flow_count
+        assert data["provenance"]["sourceCounts"] == per_source
+        if project == short:
+            assert {item["serial"] for group in data["ownerGroups"] for item in group["items"]} == set(serials)
+            folder = tmp_path / "daily-20261202-01"
+            markdown = (folder / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+            assert markdown.startswith(r"# 3D单签署进展汇总（A/B \[CKD\], 总成")
+            for artifact in (markdown, (folder / "remind.txt").read_text(encoding="utf-8")):
+                assert all(serial in artifact for serial in serials)
+
+
+@pytest.mark.parametrize("project", ["型" * 257, "demo@example.invalid"])
+def test_inspect_fails_closed_on_unreturnable_project(tmp_path, monkeypatch, capsysbinary, project):
+    from services.agent_cli import aipro
+
+    monkeypatch.chdir(tmp_path)
+    write_txt(tmp_path / "source.txt", [{"流水单号": "DEMO-01", "项目/车型": project, "状态": "审批中"}])
+    args = ["sign-daily", "inspect", "--business-date", DATE, "--input-file", "source.txt"]
+    assert aipro.main(args) == 13
+    reply = json.loads(capsysbinary.readouterr().out)
+    assert reply["error"]["code"] == "gate_unverified" and reply["data"] is None
+    assert aipro.main([*args, "--project", project]) == 21
+    reply = json.loads(capsysbinary.readouterr().out)
+    assert reply["error"]["code"] == "invalid_arguments" and reply["data"] is None
+
+
+@pytest.mark.parametrize("name, key", [
+    ("前 /右前门内板", "前前门内板"),
+    ("2450123456 前围板", "2450123456前围板"),
+    ("0211234567 前围板", None),
+    ("前保险杠本体 13812345678", None),
+])
+def test_inspect_review_name_round_trip_and_sensitive_key_block(tmp_path, monkeypatch, capsysbinary, name, key):
+    from services.agent_cli import aipro
+
+    monkeypatch.chdir(tmp_path)
+    write_txt(tmp_path / "source.txt", [
+        {"流水单号": "DEMO-01", "项目/车型": "DEMO-A", "状态": "审批中", "零件号": "2450123456", "零件名称": name},
+    ])
+    code = aipro.main([
+        "sign-daily", "inspect", "--business-date", DATE, "--input-file", "source.txt", "--project", "DEMO-A",
+    ])
+    reply = json.loads(capsysbinary.readouterr().out)
+    if key is None:
+        assert code == 13 and reply["error"]["code"] == "gate_unverified" and reply["data"] is None
+    else:
+        assert code == 0, reply
+        item, = reply["data"]["reviewItems"]
+        assert item["key"] == key and item["names"] == [name]
+
+
+def test_workpackage_extract_keeps_exact_project_and_urgent_serial(tmp_path, capsysbinary):
+    from services.agent_cli import aipro
+
+    project = "长车型" * 33 + " [CKD]"
+    serial = "202612010001"
+    report_path = tmp_path / "source.txt"
+    write_txt(report_path, [{
+        "流水单号": serial, "项目/车型": project, "状态": "审批中", "应签人数": 1, "已签人数": 0,
+        "申请日期": "2026-11-01", "车身": "合成甲(未签)", "待审批人员": "合成甲",
+    }])
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    req, res = tmp_path / "request.json", tmp_path / "result.json"
+
+    def extract(value):
+        req.write_text(json.dumps({
+            "runId": "wave1", "candidateDir": str(candidate),
+            "input": {"inputValues": {"project": value, "business_date": DATE, "data_source_mode": "file"}},
+            "inputSnapshots": [{"role": "report_file", "snapshotPath": str(report_path)}],
+        }), encoding="utf-8")
+        return aipro.main(["wp-extract", "--request", str(req), "--result", str(res)])
+
+    for value, error in ((" " + project, b"invalid_arguments"), ("   ", b"missing_project"), (123, b"invalid_arguments")):
+        assert extract(value) == 21
+        assert error in capsysbinary.readouterr().err
+        assert not list(candidate.iterdir()) and not res.exists()
+    assert extract(project) == 0
+    result = json.loads(res.read_text(encoding="utf-8"))
+    report = next(item for item in result["outputs"]["files"] if item["role"] == "sign_report")
+    sign_report = json.loads(report["content"])
+    assert sign_report["data"]["project"] == project
+    assert sign_report["urgentItems"][0]["serial"] == serial
+
+
+def test_nudge_plan_accepts_matching_business_serial_and_rejects_sensitive_value():
+    from services.agent_cli.aipro import _sanitize_nudge_plan
+
+    serial, unsafe = "3D-20261201-001", "13812345678"
+    items = [{"serial": value} for value in (serial, unsafe)]
+    ledger = {"ownerGroups": [{"owner": "合成甲", "items": items}]}
+    plan = {"owners": [{"owner": "合成甲", "items": [{**item, "nudge": "请复核"} for item in items]}]}
+
+    clean, _ = _sanitize_nudge_plan(plan, ledger)
+
+    assert clean["owners"][0]["items"] == [{"serial": serial, "nudge": "请复核"}]
+
+
+@pytest.mark.parametrize("part", ["2450123456", "2450123456 前围板"])
+def test_d5_forms_round_trip_business_serial_and_part_number(tmp_path, part):
+    from tests.test_agent_cli_forms import query, values_for
+
+    key = "tdc_data_model"
+    serial = "3D-20261201-001"
+    values = values_for(key, **{"项目/车型": "F620S", "流水单号": serial, "零件号": part, "状态": "2"})
+    root = form_database(tmp_path, key, [(values, {"stage": "F620S", "status": "2"}, {})])
+    with closing(sqlite3.connect(root / "data" / "vse_toolbox.db")) as db:
+        db.execute("CREATE TABLE data_model_vehicle_arch_links(vehicle,serial,active)")
+        db.execute("INSERT INTO data_model_vehicle_arch_links VALUES ('F625M',?,1)", (serial,))
+        db.commit()
+
+    code, reply = query(tmp_path, root, key)
+
+    assert code == 0, reply
+    assert reply["data"]["d5"]["linkDetails"][0]["serial"] == serial
+    assert any(item["handoff"]["recordNo"] == serial and item["handoff"]["partNo"] == part
+               for item in reply["data"]["focusItems"])
+
+
 def test_phase2_offline_inspect_and_conclusions_confirmation_closure(tmp_path):
     import hmac as hmac_mod
+
+    from plugins.sign_daily.service import SnapshotStore
 
     jsonschema = pytest.importorskip("jsonschema")
     pil = pytest.importorskip("PIL")
@@ -2166,12 +2339,11 @@ def test_phase2_offline_inspect_and_conclusions_confirmation_closure(tmp_path):
     desktop_root = tmp_path / "desktop_vse"
     (desktop_root / "data").mkdir(parents=True)
     with closing(sqlite3.connect(desktop_root / "data" / "vse_toolbox.db")) as conn:
+        store = SnapshotStore(conn, "p_sign_daily_")
+        _, migrate = store.migration()
+        migrate(conn)
         conn.execute(
-            "CREATE TABLE p_sign_daily_long_cycle_conclusions"
-            "(project TEXT, part_key TEXT, include INTEGER, auto_result TEXT, rule_id TEXT, decided_at TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO p_sign_daily_long_cycle_conclusions VALUES (?,?,?,?,?,?)",
+            f"INSERT INTO {store.conclusion_table} VALUES (?,?,?,?,?,?)",
             (full_project, "前保险杠本体", 1, "hit", "R1", "2026-11-24T08:00:00Z"),
         )
         conn.commit()
@@ -2281,7 +2453,7 @@ def test_phase2_offline_inspect_and_conclusions_confirmation_closure(tmp_path):
         runner, [
             "sign-daily", "show", "--project", full_project, "--business-date", DATE,
             "--input-file", "ibom_cur.xlsx", "--baseline-file", "ibom_base.xlsx", "--baseline-date", "2026-11-23",
-            "--conclusions-file", signed_file.name, "--charts", "--summary-md", "--remind", "--out-dir", "daily-ok",
+            "--conclusions-file", signed_file.name, "--charts", "--summary-md", "--remind", "--out-dir", "daily-20261202-01",
         ],
         work, receipt_env,
     )
@@ -2292,7 +2464,7 @@ def test_phase2_offline_inspect_and_conclusions_confirmation_closure(tmp_path):
     assert rep_ok["data"]["summary"]["longCycle"]["flows"] == 1
     assert rep_ok["data"]["baseline"]["longCycle"]["flows"] == 2
     assert len(rep_ok["artifacts"]) == 8
-    assert "单源 iBOM（2 份" in (work / "daily-ok" / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+    assert "单源 iBOM（2 份" in (work / "daily-20261202-01" / "3D单签署进展汇总.md").read_text(encoding="utf-8")
 
     # 5) WorkPackage stage① 同步支持 conclusions_file 闭环
     wp_out = tmp_path / "wp_confirmed"
@@ -2320,3 +2492,708 @@ def test_phase2_offline_inspect_and_conclusions_confirmation_closure(tmp_path):
     wp_sign = json.loads((wp_out / "sign_report.json").read_text(encoding="utf-8"))
     assert wp_sign["data"]["provenance"]["sourceCounts"] == {"tdc": 0, "ibom": 2}
     assert wp_sign["data"]["summary"]["longCycle"]["flows"] == 1
+
+
+def test_wave2_inspect_paginates_large_review_sets_and_enforces_full_signoff(tmp_path, monkeypatch, capsysbinary):
+    import hmac as hmac_mod
+    from datetime import datetime, timedelta, timezone
+
+    from services.agent_cli import aipro
+    from services.tdc_official_rows import variant_file_headers
+
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = _aipro_schema()
+    monkeypatch.chdir(tmp_path)
+
+    headers = variant_file_headers("data_model", "ibom")
+    project = "SYNTH-PAGE 2027 [CKD]"
+    base_row = {
+        "项目/车型": project, "状态": "审批中", "申请日期": DATE,
+        "造型": "合成甲", "车身": "合成甲(未签)", "待审批人员": "合成甲", "应签人数": 1, "已签人数": 0,
+    }
+    # 44 today candidates + 1 baseline-only candidate = 45 long Chinese names genuinely > 32 KiB.
+    today_rows = [
+        {
+            **base_row,
+            "序号": i,
+            "流水单号": f"IBOM-20261202-{i:03d}",
+            "零件号": f"245012{i:04d}",
+            "零件名称": f"前门内板超长车身结构模块第{i:03d}号" + "专用强化结构单元" * 16,
+        }
+        for i in range(1, 45)
+    ]
+    # Also add an unrelated unrenderable project row to verify it does not DoS selected --project.
+    today_rows.append({
+        **base_row, "序号": 999, "项目/车型": "dirty@example.invalid",
+        "流水单号": "IBOM-20261202-999", "零件号": "2450129999", "零件名称": "普通支架",
+    })
+    baseline_rows = [
+        today_rows[0],
+        {
+            **base_row,
+            "序号": 2,
+            "流水单号": "IBOM-20261201-045",
+            "零件号": "2450120045",
+            "零件名称": "后侧门外板基线独有超长车身结构模块第045号" + "专用强化结构单元" * 16,
+            "申请日期": "2026-11-23",
+        },
+    ]
+    _build_plain_xlsx(tmp_path / "cur45.xlsx", headers, today_rows)
+    _build_plain_xlsx(tmp_path / "base45.xlsx", headers, baseline_rows)
+
+    def call_aipro(*args):
+        code = aipro.main(list(args))
+        raw = capsysbinary.readouterr().out
+        assert raw.endswith(b"\n") and len(raw.splitlines()) == 1
+        reply = json.loads(raw.decode("utf-8"))
+        jsonschema.validate(reply, schema)
+        return code, raw, reply
+
+    base_inspect = (
+        "sign-daily", "inspect", "--business-date", DATE,
+        "--input-file", "cur45.xlsx", "--baseline-file", "base45.xlsx", "--baseline-date", "2026-11-23",
+        "--project", project,
+    )
+
+    # Non-paginated inspect must fail closed (never silently truncate reviewItems).
+    rc_np, _, rep_np = call_aipro(*base_inspect)
+    assert rc_np == 13 and rep_np["error"]["code"] == "output_budget_exceeded"
+
+    # Paginated traversal: every page <= 32768 UTF-8 bytes, shared digest, strict order, no dups/gaps.
+    collected = []
+    seen_keys = set()
+    offset = 0
+    digest = None
+    first_data = None
+    pages = 0
+    while offset is not None:
+        page_args = [*base_inspect, "--review-offset", str(offset)]
+        if digest is not None:
+            page_args.extend(["--review-digest", digest])
+        rc_p, raw_p, rep_p = call_aipro(*page_args)
+        assert rc_p == 0, rep_p
+        assert len(raw_p) <= 32768
+        pdata = rep_p["data"]
+        if first_data is None:
+            first_data = pdata
+            digest = pdata["reviewDigest"]
+        else:
+            assert pdata["reviewDigest"] == digest
+        assert pdata["readyToShow"] is False
+        rpage = pdata["reviewPage"]
+        assert rpage["offset"] == offset and rpage["total"] == 45
+        assert 1 <= rpage["returned"] == len(pdata["reviewItems"]) <= 100
+        for item in pdata["reviewItems"]:
+            assert item["key"] not in seen_keys
+            seen_keys.add(item["key"])
+            collected.append(item)
+        offset = rpage["nextOffset"]
+        pages += 1
+        assert pages <= 20
+    assert pages >= 2 and len(collected) == 45
+    assert [it["key"] for it in collected] == sorted(it["key"] for it in collected)
+    assert any(it["baselineFlows"] == 1 and it["todayFlows"] == 0 for it in collected)
+
+    # offset > 0 without --review-digest -> 21 / review_digest_required; stale digest -> 13 / review_digest_mismatch.
+    rc_req, _, rep_req = call_aipro(*base_inspect, "--review-offset", "1")
+    assert rc_req == 21 and rep_req["error"]["code"] == "review_digest_required"
+    rc_mm, _, rep_mm = call_aipro(*base_inspect, "--review-offset", "1", "--review-digest", "0" * 64)
+    assert rc_mm == 13 and rep_mm["error"]["code"] == "review_digest_mismatch"
+    rc_oob, _, rep_oob = call_aipro(*base_inspect, "--review-offset", "45", "--review-digest", digest)
+    assert rc_oob == 21 and rep_oob["error"]["code"] == "invalid_review_offset"
+
+    # 512 KiB conclusions budget pre-check.
+    with monkeypatch.context() as ctx:
+        ctx.setattr(aipro, "_CONCLUSIONS_MAX_BYTES", 256)
+        rc_cb, _, rep_cb = call_aipro(*base_inspect, "--review-offset", "0")
+        assert rc_cb == 13 and rep_cb["error"]["code"] == "conclusions_budget_exceeded"
+
+    # Full signoff works for both CLI show and WP wp-extract (with HMAC).
+    receipt_key = "wave2-hmac-secret"
+    monkeypatch.setenv("IDC_AI_HUMAN_RECEIPT_KEY", receipt_key)
+
+    def make_doc(*, key_override=receipt_key, **overrides):
+        doc = {
+            "schemaVersion": "1.0",
+            "kind": "sign_daily_long_cycle_conclusions",
+            "confirmedByHuman": True,
+            "confirmedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "source": "human_confirm",
+            "project": project,
+            "businessDate": DATE,
+            "baselineDate": "2026-11-23",
+            "inputSha256": first_data["inputSha256"],
+            "baselineSha256": first_data["baselineSha256"],
+            "seedVersion": first_data["seedVersion"],
+            "rulesDigest": first_data["rulesDigest"],
+            "reviewDigest": digest,
+            "decisions": [
+                {"candidateId": it["candidateId"], "key": it["key"], "include": it["defaultInclude"]}
+                for it in collected
+            ],
+        }
+        doc.update(overrides)
+        if key_override is not None:
+            body = {k: v for k, v in doc.items() if k != "receiptSignature"}
+            canon = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            doc["receiptSignature"] = hmac_mod.new(key_override.encode("utf-8"), canon, hashlib.sha256).hexdigest()
+        return doc
+
+    # Negative tamper matrix (zero published output on every failure).
+    bad_cases = [
+        ("missing_one", make_doc(decisions=[
+            {"candidateId": it["candidateId"], "key": it["key"], "include": True} for it in collected[:-1]
+        ])),
+        ("extra_one", make_doc(decisions=[
+            *[{"candidateId": it["candidateId"], "key": it["key"], "include": True} for it in collected],
+            {"candidateId": "lc_0000000000000000", "key": "额外零件", "include": False},
+        ])),
+        ("dup_one", make_doc(decisions=[
+            {"candidateId": collected[0]["candidateId"], "key": collected[0]["key"], "include": True},
+            {"candidateId": collected[0]["candidateId"], "key": collected[0]["key"], "include": True},
+            *[{"candidateId": it["candidateId"], "key": it["key"], "include": True} for it in collected[2:]],
+        ])),
+        ("changed_key", make_doc(decisions=[
+            {"candidateId": collected[0]["candidateId"], "key": collected[0]["key"] + "改", "include": True},
+            *[{"candidateId": it["candidateId"], "key": it["key"], "include": True} for it in collected[1:]],
+        ])),
+        ("expired_at", make_doc(confirmedAt=(datetime.now(timezone.utc) - timedelta(days=31)).isoformat(timespec="seconds"))),
+        ("future_at", make_doc(confirmedAt=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds"))),
+        ("bad_hmac", make_doc(key_override="wrong-secret")),
+    ]
+    for label, doc in bad_cases:
+        cf = tmp_path / f"t_{label}.json"
+        cf.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        rc_b, _, rep_b = call_aipro(
+            "sign-daily", "show", "--project", project, "--business-date", DATE,
+            "--input-file", "cur45.xlsx", "--baseline-file", "base45.xlsx", "--baseline-date", "2026-11-23",
+            "--conclusions-file", cf.name, "--summary-md", "--out-dir", f"out_{label}",
+        )
+        assert rc_b == 13 and rep_b["error"]["code"] == "conclusions_unverified", (label, rep_b)
+        assert not (tmp_path / f"out_{label}").exists()
+
+    valid_file = tmp_path / "confirmed45.json"
+    valid_file.write_text(json.dumps(make_doc(), ensure_ascii=False), encoding="utf-8")
+    rc_show, _, rep_show = call_aipro(
+        "sign-daily", "show", "--project", project, "--business-date", DATE,
+        "--input-file", "cur45.xlsx", "--baseline-file", "base45.xlsx", "--baseline-date", "2026-11-23",
+        "--conclusions-file", valid_file.name, "--summary-md", "--remind", "--out-dir", "daily-45",
+    )
+    assert rc_show == 0, rep_show
+    assert (tmp_path / "daily-45" / "3D单签署进展汇总.md").is_file()
+
+    # Changed input or baseline invalidates the confirmed file.
+    _build_plain_xlsx(tmp_path / "cur45_changed.xlsx", headers, today_rows[:-1])
+    rc_ci, _, rep_ci = call_aipro(
+        "sign-daily", "show", "--project", project, "--business-date", DATE,
+        "--input-file", "cur45_changed.xlsx", "--baseline-file", "base45.xlsx", "--baseline-date", "2026-11-23",
+        "--conclusions-file", valid_file.name,
+    )
+    assert rc_ci == 13 and rep_ci["error"]["code"] == "conclusions_unverified"
+
+    # WP wp-extract accepts the full 45-item signoff.
+    wp_cand = tmp_path / "wp45"
+    wp_cand.mkdir()
+    wp_req, wp_res = tmp_path / "wp45.req.json", tmp_path / "wp45.res.json"
+    wp_req.write_text(json.dumps({
+        "runId": "run-wave2-45",
+        "candidateDir": str(wp_cand),
+        "input": {"inputValues": {"data_source_mode": "file", "project": project, "business_date": DATE, "baseline_date": "2026-11-23"}},
+        "inputSnapshots": [
+            {"role": "report_file", "snapshotPath": str(tmp_path / "cur45.xlsx")},
+            {"role": "baseline_file", "snapshotPath": str(tmp_path / "base45.xlsx")},
+            {"role": "conclusions_file", "snapshotPath": str(valid_file)},
+        ],
+    }), encoding="utf-8")
+    assert aipro.main(["wp-extract", "--request", str(wp_req), "--result", str(wp_res)]) == 0
+    capsysbinary.readouterr()
+
+    # 101 candidates (old >100 hard reject is removed for paginated flow).
+    rows101 = [
+        {**base_row, "序号": i, "流水单号": f"IBOM-20261202-{i:04d}", "零件号": f"245013{i:04d}", "零件名称": f"前门内板第{i:03d}项"}
+        for i in range(1, 102)
+    ]
+    _build_plain_xlsx(tmp_path / "cur101.xlsx", headers, rows101)
+    rc_101_np, _, rep_101_np = call_aipro(
+        "sign-daily", "inspect", "--business-date", DATE, "--input-file", "cur101.xlsx", "--project", project,
+    )
+    assert rc_101_np == 13 and rep_101_np["error"]["code"] == "output_budget_exceeded"
+    items101, off, dig101, d101 = [], 0, None, None
+    while off is not None:
+        args101 = ["sign-daily", "inspect", "--business-date", DATE, "--input-file", "cur101.xlsx", "--project", project, "--review-offset", str(off)]
+        if dig101 is not None:
+            args101.extend(["--review-digest", dig101])
+        rc_p, raw_p, rep_p = call_aipro(*args101)
+        assert rc_p == 0 and len(raw_p) <= 32768
+        d101 = d101 or rep_p["data"]
+        dig101 = dig101 or rep_p["data"]["reviewDigest"]
+        assert rep_p["data"]["reviewDigest"] == dig101
+        items101.extend(rep_p["data"]["reviewItems"])
+        off = rep_p["data"]["reviewPage"]["nextOffset"]
+    assert len(items101) == 101 and len({it["key"] for it in items101}) == 101
+    doc101 = {
+        "schemaVersion": "1.0", "kind": "sign_daily_long_cycle_conclusions", "confirmedByHuman": True,
+        "confirmedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": "human_confirm",
+        "project": project, "businessDate": DATE, "baselineDate": None,
+        "inputSha256": d101["inputSha256"], "baselineSha256": None,
+        "seedVersion": d101["seedVersion"], "rulesDigest": d101["rulesDigest"], "reviewDigest": dig101,
+        "decisions": [{"candidateId": it["candidateId"], "key": it["key"], "include": False} for it in items101],
+    }
+    canon101 = json.dumps(doc101, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    doc101["receiptSignature"] = hmac_mod.new(receipt_key.encode("utf-8"), canon101, hashlib.sha256).hexdigest()
+    (tmp_path / "confirmed101.json").write_text(json.dumps(doc101, ensure_ascii=False), encoding="utf-8")
+    rc_s101, _, _ = call_aipro(
+        "sign-daily", "show", "--project", project, "--business-date", DATE,
+        "--input-file", "cur101.xlsx", "--conclusions-file", "confirmed101.json",
+    )
+    assert rc_s101 == 0
+
+    # Zero-candidate paginated inspect + r6 non-paginated response compatibility (no reviewPage key).
+    _build_plain_xlsx(tmp_path / "cur0.xlsx", headers, [{**base_row, "序号": 1, "流水单号": "IBOM-20261202-001", "零件号": "2450120001", "零件名称": "普通支架"}])
+    rc_0, _, rep_0 = call_aipro("sign-daily", "inspect", "--business-date", DATE, "--input-file", "cur0.xlsx", "--project", project)
+    assert rc_0 == 0 and "reviewPage" not in rep_0["data"] and rep_0["data"]["readyToShow"] is True
+    rc_0p, _, rep_0p = call_aipro("sign-daily", "inspect", "--business-date", DATE, "--input-file", "cur0.xlsx", "--project", project, "--review-offset", "0")
+    assert rc_0p == 0 and rep_0p["data"]["reviewPage"] == {"offset": 0, "returned": 0, "total": 0, "nextOffset": None}
+    assert rep_0p["data"]["readyToShow"] is True
+    rc_0oob, _, rep_0oob = call_aipro(
+        "sign-daily", "inspect", "--business-date", DATE, "--input-file", "cur0.xlsx",
+        "--project", project, "--review-offset", "1", "--review-digest", rep_0p["data"]["reviewDigest"],
+    )
+    assert rc_0oob == 21 and rep_0oob["error"]["code"] == "invalid_review_offset"
+
+
+def test_wave3_full_md_owners_baseline_alerts_and_wp_full_ledger(tmp_path):
+    from services.tdc_official_rows import variant_file_headers
+
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = _aipro_schema()
+
+    dist = build_all(tmp_path / "dist", repo=ROOT)
+    runner = dist / "skills/vse-sign-daily/scripts/vse_run.mjs"
+    wp_dir = dist / "workpackages/vse-sign-daily-digest"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _isolated_env(tmp_path)
+
+    headers = variant_file_headers("data_model", "ibom")
+    project = "FULL-MD 2027"
+    rows = []
+    # Group 1 ("大单主" in 车身科): 55 flows (exceeds max --limit 50).
+    for idx in range(1, 56):
+        rows.append({
+            "序号": idx, "流水单号": f"IBOM-20261202-{idx:03d}", "零件号": f"245020{idx:04d}",
+            "零件名称": "普通支架", "项目/车型": project, "状态": "审批中", "申请日期": DATE,
+            "车身": "大单主(未签)", "待审批人员": "大单主", "应签人数": 1, "已签人数": 0,
+        })
+    # Same owner ("大单主") in a second area (造型) -> 2 groups for 1 distinct owner.
+    rows.append({
+        "序号": 56, "流水单号": "IBOM-20261202-056", "零件号": "2450200056",
+        "零件名称": "普通支架", "项目/车型": project, "状态": "审批中", "申请日期": DATE,
+        "造型": "大单主(未签)", "待审批人员": "大单主", "应签人数": 1, "已签人数": 0,
+    })
+    # 24 intermediate distinct owners (1..24) + 1 tail owner ("尾组专员") = 26 distinct owners, 27 groups.
+    for idx in range(1, 25):
+        owner = f"责甲{idx:02d}"
+        rows.append({
+            "序号": 56 + idx, "流水单号": f"IBOM-20261202-{56 + idx:03d}", "零件号": f"245021{idx:04d}",
+            "零件名称": "普通支架", "项目/车型": project, "状态": "审批中", "申请日期": DATE,
+            "造型": f"{owner}(未签)", "待审批人员": owner, "应签人数": 1, "已签人数": 0,
+        })
+    rows.append({
+        "序号": 99, "流水单号": "IBOM-20261202-099", "零件号": "2450299999",
+        "零件名称": "普通支架", "项目/车型": project, "状态": "审批中", "申请日期": DATE,
+        "总装": "尾组专员(未签)", "待审批人员": "尾组专员", "应签人数": 1, "已签人数": 0,
+    })
+    _build_plain_xlsx(work / "d2.xlsx", headers, rows)
+
+    expected_serials = {r["流水单号"] for r in rows}
+    expected_owners = {"大单主", "尾组专员", *(f"责甲{i:02d}" for i in range(1, 25))}
+    assert len(expected_owners) == 26
+
+    for lim in (1, 10, 50):
+        out_name = f"md-lim-{lim}"
+        rc, out, err = _run_node(
+            runner, [
+                "sign-daily", "show", "--project", project, "--business-date", DATE,
+                "--input-file", "d2.xlsx", "--limit", str(lim),
+                "--summary-md", "--remind", "--out-dir", out_name,
+            ],
+            work, env,
+        )
+        assert rc == 0 and not err, out
+        assert len(out.encode("utf-8")) <= 32768
+        rep = json.loads(out)
+        jsonschema.validate(rep, schema)
+        assert len(rep["data"]["ownerGroups"]) <= lim
+        md = (work / out_name / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+        assert "共 26 人 / 27 组）" in md
+        assert "当前展示前" not in md and "展示前" not in md
+        for owner in expected_owners:
+            assert f"### {owner}（" in md, (lim, owner)
+        for serial in expected_serials:
+            assert f"`{serial}`" in md, (lim, serial)
+        assert "大单主（造型" in md and "尾组专员（总装" in md
+
+    # WorkPackage stage① -> stage③ also renders ALL 26 owners / 27 groups / 81 serials via fullOwnerGroups.
+    wp_cand = tmp_path / "wp_full"
+    wp_cand.mkdir()
+    req1, res1 = tmp_path / "wp1.req.json", tmp_path / "wp1.res.json"
+    # Test UTF-8 BOM on Windows WP request JSON!
+    req1_obj = {
+        "runId": "run-wave3-full",
+        "candidateDir": str(wp_cand),
+        "input": {"inputValues": {"data_source_mode": "file", "project": project, "business_date": DATE}},
+        "inputSnapshots": [{"role": "report_file", "snapshotPath": str(work / "d2.xlsx")}],
+    }
+    req1.write_bytes(b"\xef\xbb\xbf" + json.dumps(req1_obj, ensure_ascii=False).encode("utf-8"))
+    rc1, _, err1 = _run_node(wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(req1), "--result", str(res1)], wp_dir, env)
+    assert rc1 == 0, err1
+
+    sign_path = wp_cand / "sign_report.json"
+    sign_doc = json.loads(sign_path.read_text(encoding="utf-8"))
+    assert len(sign_doc["fullOwnerGroups"]) == 27
+    assert len(sign_doc["data"]["ownerGroups"]) == 27 and len(sign_doc["data"]["ownerGroups"][0]["items"]) == 50
+    assert len(sign_doc["fullOwnerGroups"][0]["items"]) == 55
+
+    req3, res3 = tmp_path / "wp3.req.json", tmp_path / "wp3.res.json"
+    req3_obj = {
+        "runId": "run-wave3-full",
+        "candidateDir": str(wp_cand),
+        "priorArtifacts": [_prior(sign_path)],
+    }
+    req3.write_bytes(b"\xef\xbb\xbf" + json.dumps(req3_obj, ensure_ascii=False).encode("utf-8"))
+    rc3, _, err3 = _run_node(wp_dir / "scripts/render_sign_run.mjs", ["--request", str(req3), "--result", str(res3)], wp_dir, env)
+    assert rc3 == 0, err3
+    wp_md = (wp_cand / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+    for owner in expected_owners:
+        assert f"### {owner}（" in wp_md
+    for serial in expected_serials:
+        assert f"`{serial}`" in wp_md
+
+    # Legacy r6 ledger (no fullOwnerGroups, truncated ownerGroups) renders with explicit warning notice.
+    from services.agent_cli.aipro import _canonical_sha256
+
+    legacy_dir = tmp_path / "wp_legacy"
+    legacy_dir.mkdir()
+    r6_doc = {k: v for k, v in sign_doc.items() if k not in ("fullOwnerGroups", "integrity")}
+    r6_doc["integrity"] = {"payloadSha256": _canonical_sha256(r6_doc)}
+    r6_sign_path = legacy_dir / "sign_report.json"
+    r6_sign_path.write_text(json.dumps(r6_doc, ensure_ascii=False), encoding="utf-8")
+    req_leg, res_leg = tmp_path / "leg.req.json", tmp_path / "leg.res.json"
+    req_leg.write_text(json.dumps({
+        "runId": "run-wave3-full", "candidateDir": str(legacy_dir), "priorArtifacts": [_prior(r6_sign_path)],
+    }), encoding="utf-8")
+    rc_leg, _, err_leg = _run_node(wp_dir / "scripts/render_sign_run.mjs", ["--request", str(req_leg), "--result", str(res_leg)], wp_dir, env)
+    assert rc_leg == 0, err_leg
+    leg_md = (legacy_dir / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+    assert "历史台账仅含部分责任人，请重新抽取生成完整清单。" in leg_md
+
+    # Consecutive D1/D2 baseline: valid delta vs wrong-project baseline alert (incl. 120-char shortest remind + empty todos).
+    long_project = "超长实盘项目名称" * 12 + " [CKD]"
+    d1_valid = [
+        {
+            "序号": 1, "流水单号": "IBOM-20261201-001", "零件号": "2450300001", "零件名称": "普通支架",
+            "项目/车型": long_project, "状态": "审批中", "申请日期": "2026-11-23",
+            "造型": "合成甲(未签)", "车身": "合成乙(未签)", "待审批人员": "合成甲、合成乙", "应签人数": 2, "已签人数": 0,
+        },
+    ]
+    d2_done = [
+        {
+            "序号": 1, "流水单号": "IBOM-20261201-001", "零件号": "2450300001", "零件名称": "普通支架",
+            "项目/车型": long_project, "状态": "已发布", "申请日期": "2026-11-23",
+            "造型": "合成甲", "车身": "合成乙", "待审批人员": "", "应签人数": 2, "已签人数": 2,
+        },
+    ]
+    d1_wrong_proj = [{**d1_valid[0], "项目/车型": "OTHER-PROJECT"}]
+    _build_plain_xlsx(work / "lp_d1.xlsx", headers, d1_valid)
+    _build_plain_xlsx(work / "lp_d2.xlsx", headers, d2_done)
+    _build_plain_xlsx(work / "lp_wrong.xlsx", headers, d1_wrong_proj)
+
+    rc_v, out_v, _ = _run_node(
+        runner, [
+            "sign-daily", "show", "--project", long_project, "--business-date", DATE,
+            "--input-file", "lp_d2.xlsx", "--baseline-file", "lp_d1.xlsx", "--baseline-date", "2026-11-23",
+            "--summary-md", "--remind", "--out-dir", "base-ok",
+        ],
+        work, env,
+    )
+    assert rc_v == 0, out_v
+    rep_v = json.loads(out_v)
+    assert rep_v["data"]["progress"]["newlyCompletedCount"] == 1
+    assert rep_v["data"]["provenance"]["baselineRejected"] is False
+    assert "指定基线未覆盖本项目" not in (work / "base-ok" / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+
+    rc_rej, out_rej, _ = _run_node(
+        runner, [
+            "sign-daily", "show", "--project", long_project, "--business-date", DATE,
+            "--input-file", "lp_d2.xlsx", "--baseline-file", "lp_wrong.xlsx", "--baseline-date", "2026-11-23",
+            "--summary-md", "--remind", "--remind-limit", "120", "--out-dir", "base-rej-empty",
+        ],
+        work, env,
+    )
+    assert rc_rej == 0, out_rej
+    rep_rej = json.loads(out_rej)
+    assert rep_rej["data"]["provenance"]["baselineRejected"] is True and rep_rej["data"]["progress"] is None
+    rej_md = (work / "base-rej-empty" / "3D单签署进展汇总.md").read_text(encoding="utf-8")
+    assert rej_md.index("指定基线未覆盖本项目，本次仅展示当日数据。") < rej_md.index("全部流程")
+    rej_rem = (work / "base-rej-empty" / "remind.txt").read_text(encoding="utf-8").rstrip("\n")
+    assert len(rej_rem) <= 120 and "指定基线未覆盖本项目，本次仅展示当日数据。" in rej_rem
+
+    # Also verify baselineRejected alert survives in 120-char remind when pending entries exist!
+    rc_rej2, out_rej2, _ = _run_node(
+        runner, [
+            "sign-daily", "show", "--project", long_project, "--business-date", DATE,
+            "--input-file", "lp_d1.xlsx", "--baseline-file", "lp_wrong.xlsx", "--baseline-date", "2026-11-23",
+            "--remind", "--remind-limit", "120", "--out-dir", "base-rej-todo",
+        ],
+        work, env,
+    )
+    assert rc_rej2 == 0, out_rej2
+    rej_rem2 = (work / "base-rej-todo" / "remind.txt").read_text(encoding="utf-8").rstrip("\n")
+    assert len(rej_rem2) <= 120 and "指定基线未覆盖本项目，本次仅展示当日数据。" in rej_rem2
+
+    # WP input conflict: baseline snapshot with explicit fixture/archive mode must fail with 21/binding_conflict.
+    bad_wp_req, bad_wp_res = tmp_path / "wp_bad_mode.req.json", tmp_path / "wp_bad_mode.res.json"
+    bad_wp_req.write_text(json.dumps({
+        "runId": "run-bad-mode", "candidateDir": str(wp_cand),
+        "input": {"inputValues": {"data_source_mode": "fixture", "project": "DEMO-A", "business_date": DATE, "baseline_date": "2026-11-23"}},
+        "inputSnapshots": [{"role": "baseline_file", "snapshotPath": str(work / "lp_d1.xlsx")}],
+    }), encoding="utf-8")
+    rc_bm, _, err_bm = _run_node(wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(bad_wp_req), "--result", str(bad_wp_res)], wp_dir, env)
+    assert rc_bm == 21 and "binding_conflict" in err_bm
+
+    # Verifier reconciledWithUpstream: no expected -> False, match -> True, mismatch -> False + exit 21.
+    verifier = ROOT / "tools/aipro/verify_ibom_connector_xlsx.mjs"
+    rc_vn, out_vn, _ = _run_node(verifier, ["--file", str(work / "lp_d2.xlsx"), "--json"], work, env)
+    assert rc_vn == 0 and json.loads(out_vn)["reconciledWithUpstream"] is False
+    rc_vm, out_vm, _ = _run_node(verifier, ["--file", str(work / "lp_d2.xlsx"), "--smart-query-total", "1", "--json"], work, env)
+    assert rc_vm == 0 and json.loads(out_vm)["reconciledWithUpstream"] is True
+    rc_vx, out_vx, _ = _run_node(verifier, ["--file", str(work / "lp_d2.xlsx"), "--smart-query-total", "9", "--json"], work, env)
+    jvx = json.loads(out_vx)
+    assert rc_vx == 21 and jvx["ok"] is False and jvx["reconciledWithUpstream"] is False and jvx["error"] == "count_mismatch"
+
+
+def test_wave3_node_manifest_mismatch_and_stdout_cap_block_publish(tmp_path):
+    dist = build_all(tmp_path / "dist", repo=ROOT)
+    runner = dist / "skills/vse-sign-daily/scripts/vse_run.mjs"
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _isolated_env(tmp_path)
+    # Build a valid pyout via a mock preload that intercepts spawnSync and injects a mismatched manifest.
+    preload = tmp_path / "preload_mismatch.mjs"
+    case_file = tmp_path / "mismatch_case.json"
+    preload.write_text(
+        "import { readFileSync, writeFileSync } from 'node:fs';\n"
+        "import cp from 'node:child_process';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const cfg = JSON.parse(readFileSync(process.env.MISMATCH_CASE, 'utf-8'));\n"
+        "const orig = cp.spawnSync;\n"
+        "cp.spawnSync = function(cmd, args, opts) {\n"
+        "  const idx = args.indexOf('--pyout');\n"
+        "  if (idx >= 0) {\n"
+        "    writeFileSync(args[idx + 1], JSON.stringify(cfg.pyout), 'utf-8');\n"
+        "    return { status: cfg.status ?? 0, signal: null, stdout: '', stderr: '' };\n"
+        "  }\n"
+        "  return orig.apply(this, arguments);\n"
+        "};\n"
+        "syncBuiltinESMExports();\n",
+        encoding="utf-8",
+    )
+    content = "# ok\n"
+    raw_bytes = content.encode("utf-8")
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    base_env = {
+        "schemaVersion": "1.0", "command": "sign-daily.show", "status": "ok",
+        "data": {"project": "DEMO-A"}, "error": None,
+        "meta": {"source": "fixture", "redaction": "business-minimal-v1", "truncated": False, "lists": {}, "warnings": []},
+        "artifacts": [{"kind": "summary-md", "relativePath": "out-mm/3D单签署进展汇总.md", "mime": "text/markdown", "bytes": len(raw_bytes), "sha256": digest}],
+    }
+    base_file = {"role": "summary-md", "fileName": "3D单签署进展汇总.md", "mimeType": "text/markdown", "encoding": "utf-8", "content": content, "bytes": len(raw_bytes), "sha256": digest}
+
+    # Case 1: manifest sha256 differs from pyout.files sha256 -> empty_pyout, zero published output.
+    bad_env = {**base_env, "artifacts": [{**base_env["artifacts"][0], "sha256": "0" * 64}]}
+    case_file.write_text(json.dumps({
+        "status": 0,
+        "pyout": {"exitCode": 0, "status": "ok", "command": "sign-daily.show", "source": "fixture",
+                  "stdoutLine": json.dumps(bad_env) + "\n", "targetDir": "out-mm", "files": [base_file]},
+    }), encoding="utf-8")
+    p1 = subprocess.run(
+        [_node_exe(), "--import", preload.as_uri(), str(runner), "capabilities"],
+        cwd=work, env={**env, "MISMATCH_CASE": str(case_file)}, capture_output=True, timeout=20,
+    )
+    assert p1.returncode == 70 and json.loads(p1.stdout)["error"]["code"] == "empty_pyout"
+    assert not (work / "out-mm").exists()
+
+    # Case 2: stdoutLine exceeds 32768 UTF-8 bytes -> empty_pyout, zero published output.
+    big_env = {**base_env, "data": {"pad": "x" * 33000}, "artifacts": []}
+    case_file.write_text(json.dumps({
+        "status": 0,
+        "pyout": {"exitCode": 0, "status": "ok", "command": "sign-daily.show", "source": "fixture",
+                  "stdoutLine": json.dumps(big_env) + "\n", "targetDir": None, "files": []},
+    }), encoding="utf-8")
+    p2 = subprocess.run(
+        [_node_exe(), "--import", preload.as_uri(), str(runner), "capabilities"],
+        cwd=work, env={**env, "MISMATCH_CASE": str(case_file)}, capture_output=True, timeout=20,
+    )
+    assert p2.returncode == 70 and json.loads(p2.stdout)["error"]["code"] == "empty_pyout"
+
+
+def test_wave3_artifact_budget_exceeded_aborts_whole_batch(tmp_path, monkeypatch, capsysbinary):
+    from services.agent_cli import aipro
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(aipro, "_SUMMARY_MD_MAX_BYTES", 32)
+    code = aipro.main([
+        "sign-daily", "show", "--project", "DEMO-A", "--business-date", DATE,
+        "--fixture", "--charts", "--summary-md", "--out-dir", "budget-fail",
+    ])
+    reply = json.loads(capsysbinary.readouterr().out)
+    assert code == 13 and reply["error"]["code"] == "artifact_budget_exceeded"
+    assert not (tmp_path / "budget-fail").exists()
+
+
+def test_wave4_sanitized_scanner_catches_deep_leaks_without_echoing_values(tmp_path):
+    from tools.build_aipro_pkgs import _write_plain_xlsx, verify_sanitized_bundle
+
+    roster_lines = [
+        line.strip()
+        for line in (ROOT / "plugins/sign_daily/seeds/roster.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
+        if line.strip()
+    ]
+    assert len(roster_lines) > 200
+    deep_row = roster_lines[200]
+    deep_name = deep_row.split(",", 1)[0].strip()
+
+    # 1) Row beyond 50 leaked in Markdown must fail closed and NOT echo leaked value.
+    d1 = tmp_path / "case_row"
+    d1.mkdir()
+    (d1 / "note.md").write_text(f"leak: {deep_row}\n", encoding="utf-8")
+    with pytest.raises(RuntimeError) as exc1:
+        verify_sanitized_bundle(d1, repo=ROOT)
+    assert "roster_record" in str(exc1.value) and "note.md" in str(exc1.value)
+    assert deep_name not in str(exc1.value) and deep_row not in str(exc1.value)
+
+    # 2) Single roster name beyond row 50 leaked inside .xlsx worksheet XML must fail closed.
+    d2 = tmp_path / "case_xlsx"
+    d2.mkdir()
+    _write_plain_xlsx(d2 / "leak.xlsx", ["负责人"], [{"负责人": deep_name}])
+    with pytest.raises(RuntimeError) as exc2:
+        verify_sanitized_bundle(d2, repo=ROOT)
+    assert "roster_name" in str(exc2.value) and "leak.xlsx!xl/worksheets/sheet1.xml" in str(exc2.value)
+    assert deep_name not in str(exc2.value)
+
+    # 3) Forbidden token leaked inside UTF-16 .txt must fail closed without echoing the token.
+    d3 = tmp_path / "case_utf16"
+    d3.mkdir()
+    (d3 / "sample.txt").write_bytes("col\t310S\n".encode("utf-16"))
+    with pytest.raises(RuntimeError) as exc3:
+        verify_sanitized_bundle(d3, repo=ROOT)
+    assert "forbidden_token" in str(exc3.value) and "sample.txt" in str(exc3.value)
+    assert "310S" not in str(exc3.value)
+
+    # 4) Real personnel from seed.json leaked in JSON must fail closed without echoing name.
+    seed_meta = json.loads((ROOT / "plugins/sign_daily/seeds/seed.json").read_text(encoding="utf-8-sig"))
+    added = (seed_meta.get("roster") or {}).get("added") or []
+    if added:
+        person = str(added[0]).strip()
+        d4 = tmp_path / "case_person"
+        d4.mkdir()
+        (d4 / "meta.json").write_text(json.dumps({"owner": person}, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(RuntimeError) as exc4:
+            verify_sanitized_bundle(d4, repo=ROOT)
+        assert "seed_personnel" in str(exc4.value) and "meta.json" in str(exc4.value)
+        assert person not in str(exc4.value)
+
+
+def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
+    from tools.build_aipro_pkgs import (
+        _SANITIZED_ROSTER_CSV,
+        _SANITIZED_SEED_JSON,
+        build_deploy_bundle,
+        verify_sanitized_bundle,
+    )
+
+    def verify_unpacked_sha256sums(root: Path) -> set[str]:
+        manifest_path = root / "SHA256SUMS.txt"
+        assert manifest_path.is_file()
+        declared: dict[str, str] = {}
+        for line in manifest_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            digest, rel = line.split("  ", 1)
+            declared[rel] = digest
+        actual_files = {
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*")
+            if p.is_file() and p.name != "SHA256SUMS.txt"
+        }
+        assert set(declared.keys()) == actual_files
+        for rel, expected_sha in declared.items():
+            actual_sha = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+            assert actual_sha == expected_sha, rel
+        return actual_files
+
+    prod_zip, prod_sha = build_deploy_bundle(tmp_path / "prod-r7.zip", repo=ROOT, sanitized=False)
+    san_zip, san_sha = build_deploy_bundle(tmp_path / "san-r7.zip", repo=ROOT, sanitized=True)
+    assert (tmp_path / "prod-r7.zip.sha256").read_text(encoding="utf-8").startswith(prod_sha)
+    assert (tmp_path / "san-r7.zip.sha256").read_text(encoding="utf-8").startswith(san_sha)
+    assert prod_sha != san_sha
+
+    prod_dir, san_dir = tmp_path / "unpacked_prod", tmp_path / "unpacked_san"
+    with zipfile.ZipFile(prod_zip) as zf:
+        zf.extractall(prod_dir)
+    with zipfile.ZipFile(san_zip) as zf:
+        zf.extractall(san_dir)
+
+    prod_files = verify_unpacked_sha256sums(prod_dir)
+    san_files = verify_unpacked_sha256sums(san_dir)
+    assert prod_files == san_files
+    for required in (
+        "00_从零开始部署与验收操作指引.md",
+        "01_完整生产验收规范.md",
+        "run_prod_smoke.ps1",
+        "verify_ibom_connector_xlsx.mjs",
+        "schemas/agent_cli_aipro_v1.schema.json",
+        "samples/demo_sign_report_utf16.txt",
+        "samples/demo_sign_report_plain.xlsx",
+        "samples/demo_sign_report_ibom_plain.xlsx",
+        "samples/demo_sign_report_ibom_realistic_d1.xlsx",
+        "samples/demo_sign_report_ibom_realistic_d2.xlsx",
+        "samples/demo_sign_report_ibom_wrong_proj.xlsx",
+        "samples/nudge_plan.sample.json",
+    ):
+        assert required in prod_files
+
+    verify_sanitized_bundle(san_dir, repo=ROOT)
+    seed_targets = (
+        "skills/vse-sign-daily/scripts/vse_core/_vse_agent_sign/seeds",
+        "skills/vse-project-deliverables/scripts/vse_core/_vse_agent_sign/seeds",
+        "workpackages/vse-sign-daily-digest/scripts/vse_core/_vse_agent_sign/seeds",
+    )
+    orig_roster = (ROOT / "plugins/sign_daily/seeds/roster.csv").read_bytes()
+    orig_seed = (ROOT / "plugins/sign_daily/seeds/seed.json").read_bytes()
+    for rel_seed in seed_targets:
+        assert (san_dir / rel_seed / "roster.csv").read_bytes() == _SANITIZED_ROSTER_CSV
+        assert (san_dir / rel_seed / "seed.json").read_bytes() == _SANITIZED_SEED_JSON
+        assert (prod_dir / rel_seed / "roster.csv").read_bytes() == orig_roster
+        assert (prod_dir / rel_seed / "seed.json").read_bytes() == orig_seed
+
+    if os.name == "nt" and shutil.which("powershell.exe"):
+        pil = pytest.importorskip("PIL")
+        env = _isolated_env(tmp_path, extra_site=Path(pil.__file__).resolve().parents[1])
+        proc = subprocess.run(
+            [
+                shutil.which("powershell.exe"), "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", str(san_dir / "run_prod_smoke.ps1"),
+                "-NodeExe", _node_exe(), "-PythonExe", sys.executable,
+                "-TestRealIbomXlsx", str(san_dir / "samples/demo_sign_report_ibom_realistic_d2.xlsx"),
+                "-RealProject", "DEMO/A [CKD], 总成", "-RealUpstreamTotal", "13",
+            ],
+            cwd=san_dir, env=env, capture_output=True, timeout=90,
+        )
+        reports = sorted((san_dir / ".prod-smoke-out").glob("run-*/smoke-report.txt"), key=lambda p: p.stat().st_mtime_ns)
+        assert reports, proc.stderr.decode("utf-8", errors="replace")
+        report_text = reports[-1].read_text(encoding="utf-8")
+        assert proc.returncode == 0, report_text
+        for expected_tag in ("PASS [C1-4a-r7-realshape]", "PASS [C1-4c-verify]", "PASS [C1-4c-inspect]"):
+            assert expected_tag in report_text, report_text

@@ -804,6 +804,9 @@
                 "encrypted_xlsx_requires_txt_or_com",
                 "protected_workbook",
                 "conclusions_unverified",
+                "review_digest_mismatch",
+                "conclusions_budget_exceeded",
+                "review_item_unrenderable",
                 "excel_com_unavailable",
                 "excel_com_identity_unverified",
                 "excel_com_read_failed",
@@ -928,7 +931,9 @@
                 "output_exists",
                 "output_parent_unavailable",
                 "invalid_input",
-                "invalid_workbook"
+                "invalid_workbook",
+                "invalid_review_offset",
+                "review_digest_required"
               ]
             },
             "retryable": {
@@ -3379,6 +3384,41 @@
               "pattern": "^[0-9a-f]{64}$"
             }
           ]
+        },
+        "reviewPage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "offset",
+            "returned",
+            "total",
+            "nextOffset"
+          ],
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "returned": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "nextOffset": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            }
+          }
         },
         "reviewItems": {
           "type": "array",

@@ -56,8 +56,9 @@ try {
 
 - 普通归档模式省略 `--fixture` 与 `--input-file`，自动只读定位本机 `VSE-Toolbox` 归档库；需要指定库时在 `sign-daily` 前加 `--workspace-project $WorkspaceProject` 或 `--data-root $DataRoot`。
 - `--input-file` 与 `--baseline-file` 接受工作区内的 TDC 或 iBOM 官方 47 列明文 `.xlsx`、带 BOM 的 Unicode TAB `.txt`。iBOM 第 0 列为「序号」，后续 46 列须逐字逐序匹配。保留原始表头。`--project` 须与报表「项目/车型」列全文精确一致（含空格等多段项目名，不自动按前缀合并）。基线另附更早的 `--baseline-date`。
-- **离线预检与人工长周期复核（Phase 2）**：不确定表内完整项目名、或 `show` 返回 `11 / scope_absent` / `13 / long_cycle_review` 时，先运行只读 `sign-daily inspect --business-date DATE --input-file RELFILE [--baseline-file RELFILE --baseline-date DATE] [--project-filter TEXT | --project MODEL] [--data-root DIR | --workspace-project ID]`。
+- **离线预检与人工长周期复核（Phase 2）**：不确定表内完整项目名、或 `show` 返回 `11 / scope_absent` / `13 / long_cycle_review` 时，先运行只读 `sign-daily inspect --business-date DATE --input-file RELFILE [--baseline-file RELFILE --baseline-date DATE] [--project-filter TEXT | --project MODEL] [--review-offset N [--review-digest SHA256]] [--data-root DIR | --workspace-project ID]`。
   - 若需选项目：展示 `projects` 中所有完整项目名与单数，请用户明确确认完整原值后再运行。
+  - 若 `inspect --project ...` 因候选过多返回 `13 / output_budget_exceeded`，改用 `--review-offset 0` 显式分页拉取，后续页依次携带 `--review-offset <reviewPage.nextOffset> --review-digest <reviewDigest>` 直至 `nextOffset` 为 `null` 集齐全部候选；若返回 `13 / review_digest_mismatch` 说明输入文件或规则已变，必须从 `--review-offset 0` 重来。
   - 若 `reviewItems` 非空：逐项向用户展示 `key`、`names`、`autoResult`、`defaultInclude`、`todayFlows`/`baselineFlows`（及可选 `desktopConclusion`），**严禁模型代用户自行判断或补齐结论**；必须获得用户逐项明确答复（纳入/排除）后，再按 `inspect` 返回的 `inputSha256`、`baselineSha256`、`seedVersion`、`rulesDigest`、`reviewDigest`、`candidateId` 写出确认 JSON 并通过 `--conclusions-file RELJSON` 传入 `sign-daily show`（宿主若配置 `IDC_AI_HUMAN_RECEIPT_KEY`，须携带宿主签发回执）。
 - 已获准导出的连接器文件可直接使用 `downloadArtifact` 返回的 `artifacts/*.xlsx` 实际相对路径。对于受保护或不可读的文件，停止本次导入。
 - 报告来源取自 `data.provenance.sourceCounts`。只有 iBOM 单时写「单源 iBOM」，只有 TDC 单时写「单源 TDC」；有两种来源时分别列单数，历史结果缺该字段时注明来源未记录。iBOM 签署指标按角色列及加签人次统计。

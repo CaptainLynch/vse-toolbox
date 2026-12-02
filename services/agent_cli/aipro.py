@@ -38,6 +38,7 @@ from .contract import (
     EXIT,
     FORM_KEYS,
     OVERDUE,
+    PART_NUMBER,
     Failure,
     _date,
     _text,
@@ -48,11 +49,15 @@ from .contract import (
     error_result,
     identifier,
     invalid,
+    part_label,
     parse_request,
     result,
+    serial_identifier,
+    sign_project_display,
+    sign_project_text,
     take,
 )
-from .db_read import FORM_TABLES, json_value, read_snapshot
+from .db_read import FORM_TABLES, LONG_CYCLE_CONCLUSION_TABLE, db_error, json_value, read_snapshot
 from .forms import execute as forms_execute
 from .overview import execute as overview_execute
 from .paths import (
@@ -69,6 +74,7 @@ from .sign_daily import (
     THRESHOLDS,
     _flows,
     _gate,
+    build_full_owner_groups,
     txt_source_from_bytes,
     compose_offline,
     project_sign_report,
@@ -119,15 +125,22 @@ _AIPRO_COMMANDS = {
         "sign-daily inspect --business-date DATE --input-file RELFILE "
         "[--baseline-file RELFILE --baseline-date DATE] "
         "[--project MODEL | --project-filter TEXT] "
+        "[--review-offset N [--review-digest SHA256]] "
         "[--data-root DIR | --workspace-project ID]"
     ),
     "tir-report.show": "tir-report show [--project MODEL] [--business-date DATE]",
 }
 _NON_RETRYABLE_WP_STATUSES = frozenset({"invalid_request", "no_snapshot", "not_found", "blocked"})
-_SIGN_PAYLOAD_FIELDS = frozenset({
+_SIGN_PAYLOAD_FIELDS_R6 = frozenset({
     "schemaVersion", "stage", "role", "runId", "source", "remindLimitChars",
     "thresholds", "summaryCounts", "urgentItems", "data", "meta",
 })
+_SIGN_PAYLOAD_FIELDS_R7 = _SIGN_PAYLOAD_FIELDS_R6 | {"fullOwnerGroups"}
+_OWNER_GROUP_KEYS = frozenset({"owner", "area", "flowCount", "total", "returned", "items"})
+_OWNER_ITEM_KEYS = frozenset({"serial", "stage", "days", "addSign", "returned", "external"})
+_BASELINE_REJECTED_NOTE = "指定基线未覆盖本项目，本次仅展示当日数据。"
+_LEGACY_PARTIAL_LEDGER_NOTE = "历史台账仅含部分责任人，请重新抽取生成完整清单。"
+_SUMMARY_MD_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _canonical_sha256(obj: Any) -> str:
@@ -391,15 +404,21 @@ def _review_digest(
 
 def _read_desktop_conclusions_readonly(root: Any, project: str) -> dict[str, bool]:
     source = resolve_data_source(root)
-    table = "p_sign_daily_long_cycle_conclusions"
+    table = LONG_CYCLE_CONCLUSION_TABLE
 
     def _query(tx):
+        conclusions: dict[str, bool] = {}
         if not tx.has_table(table):
-            return []
-        return tx.select(table, ("part_key", "include"), where="project = ?", params=(project,))
+            return conclusions
+        for row in tx.select(table, ("part_key", "include"), where="project = ?", params=(project,)):
+            include = row["include"]
+            if type(include) is not int or include not in (0, 1):
+                raise db_error("evidence_incomplete")
+            if row.get("part_key"):
+                conclusions[str(row["part_key"])] = include == 1
+        return conclusions
 
-    rows = read_snapshot(source, (table,), _query)
-    return {str(row["part_key"]): bool(row["include"]) for row in rows if row.get("part_key")}
+    return read_snapshot(source, (table,), _query)
 
 
 def _inspect_project_gates(
@@ -586,12 +605,14 @@ def _clean_ai_text(value: Any, limit: int) -> str | None:
 def _sanitize_nudge_plan(
     raw_plan: Any,
     data: Mapping[str, Any],
+    *,
+    owner_groups: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """严格白名单清洗 AI 催办口径：只保留匹配确定性台账且无敏感信息的字段。"""
     if not isinstance(raw_plan, Mapping):
         return None, False
 
-    owners_data = data.get("ownerGroups") or []
+    owners_data = list(owner_groups) if owner_groups is not None else (data.get("ownerGroups") or [])
     valid_owners = {str(g.get("owner") or "") for g in owners_data if g.get("owner")}
     valid_pairs = {
         (str(g.get("owner") or ""), str(it.get("serial") or ""))
@@ -622,7 +643,9 @@ def _sanitize_nudge_plan(
                 for item in raw_items[:50]:
                     if not isinstance(item, Mapping):
                         continue
-                    serial = str(item.get("serial") or "").strip()
+                    serial = serial_identifier(item.get("serial"))
+                    if serial is None:
+                        continue
                     if (owner, serial) not in valid_pairs or serial in seen_serials:
                         continue
                     i_nudge = _clean_ai_text(item.get("nudge"), 45)
@@ -743,10 +766,15 @@ def render_sign_markdown(
     *,
     meta: Mapping[str, Any] | None = None,
     counts: Mapping[str, int] | None = None,
+    full_owner_groups: Sequence[Mapping[str, Any]] | None = None,
+    partial_ledger_note: bool = False,
 ) -> str:
-    clean_plan, _ = _sanitize_nudge_plan(nudge_plan, data)
+    owners = list(full_owner_groups) if full_owner_groups is not None else list(data.get("ownerGroups") or [])
+    clean_plan, _ = _sanitize_nudge_plan(nudge_plan, data, owner_groups=owners)
     stats = dict(counts) if isinstance(counts, Mapping) else _compute_summary_counts(data, meta)
-    project = data.get("project") or "—"
+    project = sign_project_display(data.get("project")) or "—"
+    project = re.sub(r"([\\`*_{}\[\]<>~!&|#$])", r"\\\1", project)
+    project = project.replace("\u2028", " ").replace("\u2029", " ")
     bdate = data.get("businessDate") or "—"
     ddate = data.get("dataDate") or "—"
     prov = data.get("provenance") or {}
@@ -784,13 +812,17 @@ def render_sign_markdown(
         f"# 3D单签署进展汇总（{project} · {bdate}）",
         "",
         scope_line,
+    ]
+    if prov.get("baselineRejected") is True:
+        lines.append(f"- 注意：{_BASELINE_REJECTED_NOTE}")
+    lines.extend([
         f"- 全部流程：**{total.get('flows', 0)}** 份 / **{total.get('parts', 0)}** 件，"
         f"已完成 {total.get('complete', 0)} 份，总签署率 {_format_rate(total.get('totalRate'))}，"
         f"会签签单率 {_format_rate(total.get('countersignRate'))}，T2 发布率 {_format_rate(total.get('t2Rate'))}",
         f"- 长周期件：**{long_c.get('flows', 0)}** 份 / **{long_c.get('parts', 0)}** 件，"
         f"已完成 {long_c.get('complete', 0)} 份，总签署率 {_format_rate(long_c.get('totalRate'))}，"
         f"LLP T2 发布率 {_format_rate(long_c.get('t2Rate'))}",
-    ]
+    ])
     if data.get("stale"):
         lines.append("- 注意：本次归档数据已标记陈旧（stale=true），请先确认最新同步。")
     if clean_plan and clean_plan.get("overall"):
@@ -828,9 +860,12 @@ def render_sign_markdown(
             )
 
     by_pair, by_owner = _nudge_lookup(clean_plan)
-    owners = data.get("ownerGroups") or []
-    d_total = stats["distinctOwnersTotal"]
-    g_total = stats["ownerGroupsTotal"]
+    if full_owner_groups is not None:
+        d_total = len({str(g.get("owner") or "") for g in owners if g.get("owner")})
+        g_total = len(owners)
+    else:
+        d_total = stats["distinctOwnersTotal"]
+        g_total = stats["ownerGroupsTotal"]
     g_ret = len(owners)
     if g_total > g_ret:
         owner_head = f"## 待签责任人催办清单（共 {d_total} 人 / {g_total} 组，当前展示前 {g_ret} 组）"
@@ -839,6 +874,8 @@ def render_sign_markdown(
     else:
         owner_head = f"## 待签责任人催办清单（共 {d_total} 人）"
     lines.extend(["", owner_head, ""])
+    if partial_ledger_note:
+        lines.extend([f"- 注意：{_LEGACY_PARTIAL_LEDGER_NOTE}", ""])
     if not owners:
         lines.append("当前无在途待签责任人。")
     for group in owners:
@@ -911,15 +948,18 @@ def render_sign_remind(
     counts: Mapping[str, int] | None = None,
     thresholds: Mapping[str, int] = THRESHOLDS,
     urgent_items: Sequence[Mapping[str, Any]] = (),
+    full_owner_groups: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     limit = max(120, min(4000, int(limit)))
-    clean_plan, _ = _sanitize_nudge_plan(nudge_plan, data)
+    owners = list(full_owner_groups) if full_owner_groups is not None else list(data.get("ownerGroups") or [])
+    clean_plan, _ = _sanitize_nudge_plan(nudge_plan, data, owner_groups=owners)
     stats = dict(counts) if isinstance(counts, Mapping) else _compute_summary_counts(data, meta)
-    project = data.get("project") or "—"
+    project = str(data.get("project") or "—")
     bdate = data.get("businessDate") or "—"
+    prov = data.get("provenance") or {}
+    baseline_rejected = prov.get("baselineRejected") is True
     total = (data.get("summary") or {}).get("total") or {}
     rate_text = _format_rate(total.get("totalRate"))
-    owners = data.get("ownerGroups") or []
     overdue = data.get("overdueItems") or []
     by_pair, by_owner = _nudge_lookup(clean_plan)
 
@@ -958,14 +998,30 @@ def render_sign_remind(
     d_total = stats["distinctOwnersTotal"]
     ov_total = stats["overdueTotal"]
     g_truncated = stats["ownerGroupsTotal"] > stats["ownerGroupsReturned"]
-    header = f"【3D签署提醒】{bdate} {project}（总签单率{rate_text}｜待签{d_total}人/逾期{ov_total}单）"
+    warn_line = f"⚠ {_BASELINE_REJECTED_NOTE}" if baseline_rejected else None
+    header_prefix = f"【3D签署提醒】{bdate} "
+    header_suffix = f"（总签单率{rate_text}｜待签{d_total}人/逾期{ov_total}单）"
+    header = f"{header_prefix}{project}{header_suffix}"
+    fixed_reserve = (len(warn_line) + 1) if warn_line else 0
+    if len(header) + fixed_reserve > limit:
+        proj_budget = max(4, limit - fixed_reserve - len(header_prefix) - len(header_suffix))
+        header = f"{header_prefix}{_one_line(project, proj_budget)}{header_suffix}"
+        if len(header) + fixed_reserve > limit:
+            header = _one_line(header, max(12, limit - fixed_reserve))
+
+    prefix_lines = [header, warn_line] if warn_line else [header]
     if not entries:
-        return (header + "\n暂无待签或逾期在途流程。").strip()[:limit] + "\n"
+        cand = [*prefix_lines, "暂无待签或逾期在途流程。"]
+        text = "\n".join(cand)
+        if len(text) <= limit:
+            return text + "\n"
+        out = "\n".join(prefix_lines)
+        return out[:limit].rstrip() + "\n"
 
     total_items = max(stats["ownerItemsTotal"], len(entries))
     best: list[str] | None = None
-    for max_rows, max_seg in ((16, 72), (10, 56), (6, 48), (3, 40), (1, 36)):
-        cand = [header]
+    for max_rows, max_seg in ((16, 72), (10, 56), (6, 48), (3, 40), (1, 36), (0, 0)):
+        cand = list(prefix_lines)
         shown = 0
         for raw_entry in entries[:max_rows]:
             cand.append(_one_line(raw_entry, max_seg))
@@ -977,6 +1033,9 @@ def render_sign_remind(
         text = "\n".join(cand)
         if len(text) <= limit and len(cand) <= 32:
             best = cand
+            break
+        if max_rows == 0 and len("\n".join(prefix_lines)) <= limit:
+            best = list(prefix_lines)
             break
         best = best or cand
     out = "\n".join(best).rstrip()
@@ -1275,14 +1334,20 @@ def _collect_sign_artifacts(
         files_map["report"] = (FILES["report"], "message/rfc822", eml_bytes)
 
     counts = summary_counts or _compute_summary_counts(reply["data"], reply["meta"], raw)
+    full_owners = None
+    if want_summary_md or want_remind:
+        full_owners, _ = build_full_owner_groups(raw.get("flows", []), thresholds)
     if want_summary_md:
-        md_bytes = render_sign_markdown(reply["data"], meta=reply["meta"], counts=counts).encode("utf-8")
+        md_bytes = render_sign_markdown(
+            reply["data"], meta=reply["meta"], counts=counts, full_owner_groups=full_owners,
+        ).encode("utf-8")
         fname, mime = _EXTRA_FILES["summary-md"]
         files_map["summary-md"] = (fname, mime, md_bytes)
     if want_remind:
         rem_bytes = render_sign_remind(
             reply["data"], limit=remind_limit, meta=reply["meta"], counts=counts,
             thresholds=thresholds, urgent_items=_compute_urgent_items(raw, thresholds),
+            full_owner_groups=full_owners,
         ).encode("utf-8")
         fname, mime = _EXTRA_FILES["remind-txt"]
         files_map["remind-txt"] = (fname, mime, rem_bytes)
@@ -1299,7 +1364,12 @@ def _finalize_artifacts(
     records = []
     total = 0
     for role, (fname, mime, raw_bytes) in files_map.items():
-        cap = BUDGETS["emlBytes"] if role == "report" else BUDGETS["chartBytes"]
+        if role == "report":
+            cap = BUDGETS["emlBytes"]
+        elif role == "summary-md":
+            cap = _SUMMARY_MD_MAX_BYTES
+        else:
+            cap = BUDGETS["chartBytes"]
         total += len(raw_bytes)
         if len(raw_bytes) > cap or total > BUDGETS["artifactBytes"]:
             raise Failure("blocked", "artifact_budget_exceeded")
@@ -1585,6 +1655,8 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         "baseline_date": None,
         "project": None,
         "project_filter": None,
+        "review_offset": None,
+        "review_digest": None,
     }
     seen: set[str] = set()
     while i < len(argv):
@@ -1604,9 +1676,17 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         elif tok == "--baseline-date":
             vals["baseline_date"] = _date(val)
         elif tok == "--project":
-            vals["project"] = _text(val)
+            vals["project"] = sign_project_text(val)
         elif tok == "--project-filter":
-            vals["project_filter"] = _text(val)
+            vals["project_filter"] = sign_project_text(val)
+        elif tok == "--review-offset":
+            if not re.fullmatch(r"\d{1,6}", val) or int(val) > 100000:
+                raise invalid("invalid_review_offset")
+            vals["review_offset"] = int(val)
+        elif tok == "--review-digest":
+            if not _SHA256_RE.fullmatch(val):
+                raise invalid()
+            vals["review_digest"] = val.lower()
         else:
             raise invalid()
         i += 2
@@ -1623,13 +1703,111 @@ def _parse_sign_inspect_command(argv: list[str]) -> dict[str, Any]:
         raise invalid("invalid_baseline_date")
     if (data_root is not None or workspace_project is not None) and vals["project"] is None:
         raise invalid("artifact_options")
+    if vals["review_offset"] is not None and vals["project"] is None:
+        raise invalid("artifact_options")
+    if vals["review_digest"] is not None and vals["review_offset"] is None:
+        raise invalid("artifact_options")
+    if vals["review_offset"] is not None and vals["review_offset"] > 0 and vals["review_digest"] is None:
+        raise invalid("review_digest_required")
     return {"root": Root(data_root, workspace_project), **vals}
+
+
+def _encoded_reply_bytes(reply: Mapping[str, Any]) -> int:
+    return len(
+        (json.dumps(reply, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    )
+
+
+def _check_conclusions_budget(
+    *,
+    project: str,
+    business_date: date,
+    baseline_date: date | None,
+    input_sha256: str,
+    baseline_sha256: str | None,
+    seed_version: str | None,
+    rules_digest: str,
+    review_digest: str,
+    all_review_items: Sequence[Mapping[str, Any]],
+) -> None:
+    if not all_review_items:
+        return
+    minimal_doc = {
+        "schemaVersion": "1.0",
+        "kind": "sign_daily_long_cycle_conclusions",
+        "confirmedByHuman": True,
+        "confirmedAt": "2026-12-02T00:00:00+00:00",
+        "source": "human_confirm",
+        "project": project,
+        "businessDate": business_date.isoformat(),
+        "baselineDate": baseline_date.isoformat() if baseline_date else None,
+        "inputSha256": input_sha256,
+        "baselineSha256": baseline_sha256,
+        "seedVersion": seed_version,
+        "rulesDigest": rules_digest,
+        "reviewDigest": review_digest,
+        "receiptSignature": "0" * 64,
+        "decisions": [
+            {"candidateId": item["candidateId"], "key": item["key"], "include": True}
+            for item in all_review_items
+        ],
+    }
+    raw = json.dumps(minimal_doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(raw) > _CONCLUSIONS_MAX_BYTES:
+        raise Failure("blocked", "conclusions_budget_exceeded")
+
+
+def _set_inspect_review_page(
+    reply: dict[str, Any],
+    *,
+    offset: int,
+    total: int,
+    page_items: Sequence[dict[str, Any]],
+) -> None:
+    returned = len(page_items)
+    next_offset = offset + returned if offset + returned < total else None
+    reply["data"]["reviewItems"] = list(page_items)
+    reply["data"]["reviewPage"] = {
+        "offset": offset,
+        "returned": returned,
+        "total": total,
+        "nextOffset": next_offset,
+    }
+    proj_meta = reply["meta"]["lists"].get("projects") or {}
+    proj_truncated = bool(proj_meta.get("truncated"))
+    items_truncated = returned < total
+    reply["meta"]["lists"]["reviewItems"] = {
+        "total": total,
+        "returned": returned,
+        "truncated": items_truncated,
+    }
+    reply["meta"]["truncated"] = proj_truncated or items_truncated
+
+
+def _shrink_inspect_projects_for_item(reply: dict[str, Any], selected: str) -> None:
+    projects = reply["data"]["projects"]
+    if not projects:
+        return
+    proj_meta = reply["meta"]["lists"]["projects"]
+    # Keep selected project first if present; drop other nav entries before clearing all.
+    kept = [row for row in projects if row.get("project") == selected]
+    if len(kept) < len(projects):
+        reply["data"]["projects"] = kept
+        proj_meta["returned"] = len(kept)
+        proj_meta["truncated"] = len(kept) < proj_meta["total"]
+        return
+    reply["data"]["projects"] = []
+    proj_meta["returned"] = 0
+    proj_meta["truncated"] = proj_meta["total"] > 0
 
 
 def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
     service, rules = leaf("service"), leaf("rules")
     bdate = parsed["business_date"]
     baseline_date = parsed["baseline_date"]
+    selected = parsed["project"]
+    review_offset = parsed["review_offset"]
+    expected_review_digest = parsed["review_digest"]
     source, input_sha256, variant = load_offline_source_with_digest(
         parsed["input_file"], bdate, workspace_relative=True,
     )
@@ -1640,20 +1818,27 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
             parsed["baseline_file"], baseline_date, workspace_relative=True,
         )
 
-    parsed_flows = rules.build_flows(source.records).flows
     by_proj: dict[str, list[Any]] = {}
-    for flow in parsed_flows:
-        if flow.project:
-            by_proj.setdefault(flow.project, []).append(flow)
+    for row in source.records:
+        project = rules.cell_text(row.get("项目/车型"))
+        if project:
+            by_proj.setdefault(project, []).append(row)
 
     pfilter = (parsed["project_filter"] or "").casefold()
     project_rows: list[dict[str, Any]] = []
     for proj in sorted(by_proj):
         if pfilter and pfilter not in proj.casefold():
             continue
-        pflows = by_proj[proj]
+        pflows = rules.build_flows(by_proj[proj]).flows
+        if not pflows:
+            continue
+        project = sign_project_display(proj)
+        if project is None:
+            if selected is None or proj == selected:
+                raise Failure("blocked", "gate_unverified")
+            continue
         project_rows.append({
-            "project": display(proj) or proj[:80],
+            "project": project,
             "flows": len(pflows),
             "sourceCounts": {
                 "tdc": sum(f.source == rules.SOURCE_TDC for f in pflows),
@@ -1668,8 +1853,7 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
     reply = result("sign-daily.inspect", "txt")
     returned_projects = take(reply, "projects", project_rows, 50)
 
-    selected = parsed["project"]
-    review_items: list[dict[str, Any]] = []
+    all_review_items: list[dict[str, Any]] = []
     review_digest = None
     status_blocked = False
     signer_conflicts = 0
@@ -1681,22 +1865,28 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
         review_raw, status_blocked, signer_conflicts, summary_preview = _inspect_project_gates(
             source, baseline, selected, bdate, baseline_date, effective,
         )
-        if len(review_raw) > 100:
-            raise Failure("blocked", "output_budget_exceeded")
         desktop_map: dict[str, bool] | None = None
         root = parsed["root"]
         if root.data_root is not None or root.workspace_project is not None:
             desktop_map = _read_desktop_conclusions_readonly(root, selected)
             desktop_src = "sqlite"
+        sorted_raw = sorted(review_raw, key=lambda it: str(it.get("normalized") or ""))
         candidate_keys: list[str] = []
-        for item in review_raw:
-            key = str(item.get("normalized") or "")
-            candidate_keys.append(key)
+        for item in sorted_raw:
+            key = item.get("normalized")
             names = [
                 d for n in (item.get("names") or [])[:20]
-                if (d := display(n, 80)) is not None
+                if isinstance(n, str) and (d := part_label(n.strip(), limit=256)) is not None
             ]
-            review_items.append({
+            # Desktop key normalization removes the separator after a business part number.
+            if part_label(key, limit=256) is None and not any(
+                PART_NUMBER.match(name) and rules.conclusion_key(name) == key
+                and part_label(f"{key[:10]} {key[10:]}", limit=257) is not None
+                for name in names
+            ):
+                raise Failure("blocked", "gate_unverified")
+            candidate_keys.append(key)
+            all_review_items.append({
                 "candidateId": _candidate_id(selected, key),
                 "key": key,
                 "names": names,
@@ -1718,12 +1908,20 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
             rules_digest=r_digest,
             candidate_keys=candidate_keys,
         )
-        reply["meta"]["lists"]["reviewItems"] = {
-            "total": len(review_items),
-            "returned": len(review_items),
-            "truncated": False,
-        }
-        ready_to_show = (not review_items) and (not status_blocked) and (signer_conflicts == 0)
+        if expected_review_digest is not None and expected_review_digest != review_digest:
+            raise Failure("blocked", "review_digest_mismatch")
+        _check_conclusions_budget(
+            project=selected,
+            business_date=bdate,
+            baseline_date=baseline_date,
+            input_sha256=input_sha256,
+            baseline_sha256=baseline_sha256,
+            seed_version=seed_ver,
+            rules_digest=r_digest,
+            review_digest=review_digest,
+            all_review_items=all_review_items,
+        )
+        ready_to_show = (not all_review_items) and (not status_blocked) and (signer_conflicts == 0)
 
     reply["data"] = {
         "businessDate": bdate.isoformat(),
@@ -1739,10 +1937,57 @@ def _sign_inspect(parsed: Mapping[str, Any]) -> dict[str, Any]:
         "statusGateBlocked": status_blocked,
         "signerConflictCount": signer_conflicts,
         "reviewDigest": review_digest,
-        "reviewItems": review_items,
+        "reviewItems": [],
         "desktopConclusionsSource": desktop_src,
         "summaryPreview": summary_preview,
     }
+
+    if selected is not None:
+        total = len(all_review_items)
+        if review_offset is None:
+            if total > 100:
+                raise Failure("blocked", "output_budget_exceeded")
+            reply["data"]["reviewItems"] = all_review_items
+            reply["meta"]["lists"]["reviewItems"] = {
+                "total": total,
+                "returned": total,
+                "truncated": False,
+            }
+        else:
+            if total == 0:
+                if review_offset > 0:
+                    raise invalid("invalid_review_offset")
+                _set_inspect_review_page(reply, offset=0, total=0, page_items=[])
+            else:
+                if review_offset >= total:
+                    raise invalid("invalid_review_offset")
+                page_items: list[dict[str, Any]] = []
+                for item in all_review_items[review_offset:review_offset + 100]:
+                    candidate = dict(item)
+                    trial = [*page_items, candidate]
+                    _set_inspect_review_page(reply, offset=review_offset, total=total, page_items=trial)
+                    if _encoded_reply_bytes(reply) <= BUDGETS["stdoutBytes"]:
+                        page_items = trial
+                        continue
+                    if page_items:
+                        _set_inspect_review_page(reply, offset=review_offset, total=total, page_items=page_items)
+                        break
+                    # First item did not fit: shrink nav projects first, then trim redundant aliases.
+                    while reply["data"]["projects"] and _encoded_reply_bytes(reply) > BUDGETS["stdoutBytes"]:
+                        _shrink_inspect_projects_for_item(reply, selected)
+                        _set_inspect_review_page(reply, offset=review_offset, total=total, page_items=trial)
+                    if _encoded_reply_bytes(reply) > BUDGETS["stdoutBytes"] and len(candidate["names"]) > 1:
+                        orig_names = list(candidate["names"])
+                        while len(orig_names) > 1 and _encoded_reply_bytes(reply) > BUDGETS["stdoutBytes"]:
+                            orig_names.pop()
+                            candidate = {**candidate, "names": list(orig_names)}
+                            trial = [candidate]
+                            _set_inspect_review_page(reply, offset=review_offset, total=total, page_items=trial)
+                    if _encoded_reply_bytes(reply) > BUDGETS["stdoutBytes"]:
+                        raise Failure("blocked", "review_item_unrenderable")
+                    page_items = trial
+                    break
+                _set_inspect_review_page(reply, offset=review_offset, total=total, page_items=page_items)
     return reply
 
 
@@ -2019,7 +2264,7 @@ def _run_wp_extract(argv: list[str]) -> int:
         sys.stderr.write(f"{IDC_INPUT_ERROR}invalid_input_values\n")
         return 21
     mode = str(vals.get("data_source_mode") or "auto").strip().lower() or "auto"
-    project_raw = str(vals.get("project") or "").strip()
+    project_raw = vals.get("project")
     bdate_raw = str(vals.get("business_date") or "").strip()
     base_date_raw = str(vals.get("baseline_date") or "").strip()
     data_root = str(vals.get("data_root") or "").strip() or None
@@ -2042,12 +2287,14 @@ def _run_wp_extract(argv: list[str]) -> int:
             raise invalid("invalid_data_source_mode")
         if conclusions_snap and mode != "file":
             raise invalid("artifact_options")
+        if (base_snap or base_date_raw) and mode != "file":
+            raise invalid("binding_conflict")
 
-        if mode == "fixture" and not project_raw:
+        if mode == "fixture" and project_raw in (None, ""):
             project_raw = "DEMO-A"
-        if not project_raw:
+        if project_raw is None or (isinstance(project_raw, str) and not project_raw.strip()):
             raise invalid("missing_project")
-        project = _text(project_raw)
+        project = sign_project_text(project_raw)
         if mode == "fixture" and project != "DEMO-A":
             raise invalid("fixture_project")
 
@@ -2115,6 +2362,7 @@ def _run_wp_extract(argv: list[str]) -> int:
             want_summary_md=False, want_remind=False, remind_limit=remind_limit,
             summary_counts=summary_counts,
         )
+        full_owner_groups, _ = build_full_owner_groups(raw.get("flows", []), thresholds)
         sign_doc = {
             "schemaVersion": "1.0",
             "stage": "extract-sign",
@@ -2125,13 +2373,18 @@ def _run_wp_extract(argv: list[str]) -> int:
             "thresholds": thresholds,
             "summaryCounts": summary_counts,
             "urgentItems": _compute_urgent_items(raw, thresholds),
+            "fullOwnerGroups": full_owner_groups,
             "data": reply["data"],
             "meta": reply["meta"],
         }
         sign_doc["integrity"] = {"payloadSha256": _canonical_sha256(sign_doc)}
         sign_bytes = (json.dumps(sign_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(sign_bytes) > BUDGETS["artifactBytes"]:
+            raise Failure("blocked", "artifact_budget_exceeded")
         sign_rec = _file_record("sign_report", "sign_report.json", "application/json", sign_bytes)
         all_files = [sign_rec, *chart_files]
+        if sum(f["bytes"] for f in all_files) > BUDGETS["artifactBytes"]:
+            raise Failure("blocked", "artifact_budget_exceeded")
         by_name = {f["fileName"]: f for f in all_files}
 
         total = (reply["data"].get("summary") or {}).get("total") or {}
@@ -2248,7 +2501,70 @@ def _read_prior_artifact(
     return raw_bytes, entry
 
 
-def _verify_sign_report_doc(sign_doc: Any, request: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
+def _validate_full_owner_groups(
+    raw_groups: Any,
+    counts: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_groups, list) or len(raw_groups) > BUDGETS["rows"]:
+        raise Failure("blocked", "sign_report_unverified")
+    seen_groups: set[tuple[str, str | None]] = set()
+    distinct_owners: set[str] = set()
+    total_items = 0
+    verified: list[dict[str, Any]] = []
+    for group in raw_groups:
+        if not isinstance(group, dict) or group.keys() != _OWNER_GROUP_KEYS:
+            raise Failure("blocked", "sign_report_unverified")
+        owner = group["owner"]
+        area = group["area"]
+        if not isinstance(owner, str) or identifier(owner) != owner:
+            raise Failure("blocked", "sign_report_unverified")
+        if area is not None and (not isinstance(area, str) or display(area) != area):
+            raise Failure("blocked", "sign_report_unverified")
+        gkey = (owner, area)
+        if gkey in seen_groups:
+            raise Failure("blocked", "sign_report_unverified")
+        seen_groups.add(gkey)
+        distinct_owners.add(owner)
+        items = group["items"]
+        if not isinstance(items, list):
+            raise Failure("blocked", "sign_report_unverified")
+        for count_key in ("flowCount", "total", "returned"):
+            val = group[count_key]
+            if type(val) is not int or val != len(items):
+                raise Failure("blocked", "sign_report_unverified")
+        total_items += len(items)
+        if total_items > BUDGETS["rows"]:
+            raise Failure("blocked", "sign_report_unverified")
+        seen_serials: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict) or item.keys() != _OWNER_ITEM_KEYS:
+                raise Failure("blocked", "sign_report_unverified")
+            serial = item["serial"]
+            if serial is not None:
+                if not isinstance(serial, str) or serial_identifier(serial) != serial or serial in seen_serials:
+                    raise Failure("blocked", "sign_report_unverified")
+                seen_serials.add(serial)
+            stage = item["stage"]
+            if stage is not None and (not isinstance(stage, str) or display(stage) != stage):
+                raise Failure("blocked", "sign_report_unverified")
+            days = item["days"]
+            if days is not None and type(days) is not int:
+                raise Failure("blocked", "sign_report_unverified")
+            if any(type(item[flag]) is not bool for flag in ("addSign", "returned", "external")):
+                raise Failure("blocked", "sign_report_unverified")
+        verified.append(group)
+    if (
+        len(verified) != counts["ownerGroupsTotal"]
+        or total_items != counts["ownerItemsTotal"]
+        or len(distinct_owners) != counts["distinctOwnersTotal"]
+    ):
+        raise Failure("blocked", "sign_report_unverified")
+    return verified
+
+
+def _verify_sign_report_doc(
+    sign_doc: Any, request: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, int], list[dict[str, Any]] | None]:
     req_run_id = _require_run_id(request)
     if not isinstance(sign_doc, dict):
         raise Failure("blocked", "sign_report_unverified")
@@ -2272,7 +2588,7 @@ def _verify_sign_report_doc(sign_doc: Any, request: Mapping[str, Any]) -> tuple[
     if not isinstance(expected_digest, str) or not _SHA256_RE.fullmatch(expected_digest):
         raise Failure("blocked", "sign_report_unverified")
     payload = {key: val for key, val in sign_doc.items() if key != "integrity"}
-    if payload.keys() != _SIGN_PAYLOAD_FIELDS:
+    if payload.keys() not in (_SIGN_PAYLOAD_FIELDS_R6, _SIGN_PAYLOAD_FIELDS_R7):
         raise Failure("blocked", "sign_report_unverified")
     try:
         digest = _canonical_sha256(payload)
@@ -2314,7 +2630,11 @@ def _verify_sign_report_doc(sign_doc: Any, request: Mapping[str, Any]) -> tuple[
         ):
             if type(raw_counts.get(key)) is int and raw_counts[key] >= computed[key]:
                 computed[key] = raw_counts[key]
-    return data, meta, computed
+
+    full_owner_groups: list[dict[str, Any]] | None = None
+    if "fullOwnerGroups" in sign_doc:
+        full_owner_groups = _validate_full_owner_groups(sign_doc["fullOwnerGroups"], computed)
+    return data, meta, computed, full_owner_groups
 
 
 def _run_wp_render(argv: list[str]) -> int:
@@ -2352,7 +2672,7 @@ def _run_wp_render(argv: list[str]) -> int:
             sign_doc = json.loads(sign_raw.decode("utf-8-sig"))
         except (UnicodeError, ValueError):
             raise Failure("blocked", "sign_report_unverified") from None
-        data, meta, counts = _verify_sign_report_doc(sign_doc, request)
+        data, meta, counts, full_owner_groups = _verify_sign_report_doc(sign_doc, request)
 
         nudge_plan = None
         src_mode = "规则兜底"
@@ -2360,7 +2680,7 @@ def _run_wp_render(argv: list[str]) -> int:
             nudge_raw, _ = _read_prior_artifact(request, "nudge_plan", required=False, expected_stage="draft-nudges")
             if nudge_raw is not None:
                 loaded = json.loads(nudge_raw.decode("utf-8-sig"))
-                clean_plan, ai_used = _sanitize_nudge_plan(loaded, data)
+                clean_plan, ai_used = _sanitize_nudge_plan(loaded, data, owner_groups=full_owner_groups)
                 if ai_used and clean_plan is not None:
                     nudge_plan = clean_plan
                     src_mode = "AI 催办口径"
@@ -2378,14 +2698,35 @@ def _run_wp_render(argv: list[str]) -> int:
         except ValueError:
             limit = 700
 
-        summary_md = render_sign_markdown(data, nudge_plan, meta=meta, counts=counts)
+        partial_legacy = False
+        if full_owner_groups is None:
+            shown_groups = data.get("ownerGroups") or []
+            shown_items = sum(len(g.get("items") or []) for g in shown_groups if isinstance(g, Mapping))
+            partial_legacy = (
+                len(shown_groups) < counts["ownerGroupsTotal"]
+                or shown_items < counts["ownerItemsTotal"]
+            )
+        summary_md = render_sign_markdown(
+            data, nudge_plan, meta=meta, counts=counts,
+            full_owner_groups=full_owner_groups, partial_ledger_note=partial_legacy,
+        )
         remind_txt = render_sign_remind(
             data, nudge_plan, limit=limit, meta=meta, counts=counts,
             thresholds=sign_doc["thresholds"], urgent_items=sign_doc["urgentItems"],
+            full_owner_groups=full_owner_groups,
         )
-        md_rec = _file_record("summary_md", "3D单签署进展汇总.md", "text/markdown", summary_md.encode("utf-8"))
-        rem_rec = _file_record("remind_txt", "remind.txt", "text/plain", remind_txt.encode("utf-8"))
+        md_bytes = summary_md.encode("utf-8")
+        rem_bytes = remind_txt.encode("utf-8")
         plan_bytes = (json.dumps({"source": src_mode, "plan": nudge_plan}, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if (
+            len(md_bytes) > _SUMMARY_MD_MAX_BYTES
+            or len(rem_bytes) > BUDGETS["chartBytes"]
+            or len(plan_bytes) > BUDGETS["chartBytes"]
+            or len(md_bytes) + len(rem_bytes) + len(plan_bytes) > BUDGETS["artifactBytes"]
+        ):
+            raise Failure("blocked", "artifact_budget_exceeded")
+        md_rec = _file_record("summary_md", "3D单签署进展汇总.md", "text/markdown", md_bytes)
+        rem_rec = _file_record("remind_txt", "remind.txt", "text/plain", rem_bytes)
         plan_rec = _file_record("nudge_plan_verified", "nudge_plan_verified.json", "application/json", plan_bytes)
 
         remind_stripped = remind_txt.rstrip("\n")

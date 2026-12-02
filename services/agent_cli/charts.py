@@ -10,7 +10,7 @@ import zlib
 from dataclasses import dataclass
 
 from .artifacts import prepare
-from .contract import BUDGETS, Failure, display, identifier
+from .contract import BUDGETS, Failure, display, serial_identifier
 from .sign_modules import leaf
 
 WIDTH = 720
@@ -289,7 +289,7 @@ def _mail_report(data, charts, raw):
         clean = {key: display(row.get(key)) or "—" for key in ("department", "applicant", "stage")}
         part_count = row.get("partCount") if type(row.get("partCount")) is int else 0
         flows.append({
-            **clean, **ratios, "serial": identifier(row.get("serial")) or "—", "partLabel": f"{part_count} 件",
+            **clean, **ratios, "serial": serial_identifier(row.get("serial")) or "—", "partLabel": f"{part_count} 件",
             "todo": todo, "days": row.get("days") if type(row.get("days")) is int else None,
             "notCurrent": row.get("notCurrent") if type(row.get("notCurrent")) is int else 0,
             "noPending": row.get("noPending") is True,
@@ -311,12 +311,12 @@ def _mail_report(data, charts, raw):
                     **{key: totals[key] for key in counter_keys},
                     "rateBefore": data["baseline"]["total"]["totalRate"] if data["baseline"] else None,
                     "rateNow": data["summary"]["total"]["totalRate"],
-                    **{key: [identifier(serial) or "—" for serial in totals[key]]
+                    **{key: [serial_identifier(serial) or "—" for serial in totals[key]]
                        for key in ("newlyCompleted", "newFlows", "removedFlows")},
                 },
                 "flows": [{
                     **{key: item[key] for key in ("remainingBefore", "remainingNow", "change", "kind")},
-                    "serial": identifier(item["serial"]) or "—", "project": project,
+                    "serial": serial_identifier(item["serial"]) or "—", "project": project,
                 } for item in progress["flows"]],
             }
     return report

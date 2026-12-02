@@ -44,7 +44,9 @@ def test_sign_bundle(tmp_path):
     assert invoke(tmp_path, *args, "bundle")[1]["error"]["code"] == "output_exists"
 
 
-@pytest.mark.parametrize("dated_parent", ["2026-11-25 VSE测试包冒烟验证", "2026-11-25-VSE测试包冒烟验证"])
+@pytest.mark.parametrize("dated_parent", [
+    "2026-11-25 VSE测试包冒烟验证", "2026-11-25-VSE测试包冒烟验证", "daily-20261202-01",
+])
 def test_sign_bundle_publishes_to_dated_output(tmp_path, dated_parent):
     target = f"成果/{dated_parent}/日报"
     parent = (tmp_path / target).parent
@@ -61,7 +63,7 @@ def test_sign_bundle_publishes_to_dated_output(tmp_path, dated_parent):
 
 @pytest.mark.parametrize("target", [
     "../other", "date/../other", "C:other", "a:stream", "CON.txt", "tail.", "tail ",
-    r"\\server\root", "example@example.invalid",
+    r"\\server\root", "example@example.invalid", "daily-20260230-01", "13812345678",
 ])
 def test_unsafe_output(tmp_path, target):
     code, reply = invoke(tmp_path, *BASE, "--fixture", "--charts", "--out-dir", target)
@@ -191,3 +193,19 @@ def test_empty_eml_and_projection_redaction(tmp_path):
     assert "2026-11-24 01:00" not in texts[1]  # Empty charts omit the chart time caption.
     assert all(f"SECRET{index}" not in "".join(texts) + str(reply) for index in range(1, 5))
     assert all(part.get_content_type() != "image/png" for part in message.walk())
+
+
+def test_archive_eml_preserves_business_serials(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    raw = configured_report()
+    serials = ("3D-20261201-001", "IBOM-20261119-01", "202612010001")
+    raw["flows"] = [{**raw["flows"][0], "serial": serial} for serial in serials]
+    save(archive(root), raw)
+
+    code, reply = invoke(tmp_path, "--data-root", str(root), *BASE, "--eml", "--out-dir", "daily-20261202-01")
+
+    assert code == 0, reply
+    message = BytesParser(policy=policy.default).parsebytes((tmp_path / "daily-20261202-01/report.eml").read_bytes())
+    html = message.get_body(("html",)).get_content()
+    assert all(serial in html for serial in serials)

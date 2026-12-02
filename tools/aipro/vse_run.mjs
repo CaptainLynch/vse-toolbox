@@ -96,11 +96,52 @@ function validMeta(meta, source) {
     (!Object.hasOwn(meta, 'paletteSource') || ['default', 'stored_report'].includes(meta.paletteSource));
 }
 
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const MAX_STDOUT_BYTES = 32 * 1024;
+
+function normalizeTargetRel(targetDir) {
+  return String(targetDir).replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function validArtifactManifestMatch(targetDir, artifacts, files) {
+  const normTarget = normalizeTargetRel(targetDir);
+  if (!normTarget || artifacts.length !== files.length) return false;
+  const byRel = new Map();
+  const seenNames = new Set();
+  for (const file of files) {
+    if (!isObject(file)) return false;
+    const { role, fileName, mimeType, bytes, sha256 } = file;
+    if (typeof role !== 'string' || !role || typeof fileName !== 'string' || !ALLOWED_SKILL_FILES.has(fileName)) {
+      return false;
+    }
+    if (seenNames.has(fileName)) return false;
+    seenNames.add(fileName);
+    if (typeof mimeType !== 'string' || !mimeType) return false;
+    if (!Number.isInteger(bytes) || bytes < 0) return false;
+    if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) return false;
+    byRel.set(`${normTarget}/${fileName}`, file);
+  }
+  const matchedRels = new Set();
+  for (const art of artifacts) {
+    if (!isObject(art)) return false;
+    const rel = art.relativePath;
+    if (typeof rel !== 'string' || matchedRels.has(rel)) return false;
+    const file = byRel.get(rel);
+    if (!file) return false;
+    if (art.kind !== file.role || art.mime !== file.mimeType || art.bytes !== file.bytes || art.sha256 !== file.sha256) {
+      return false;
+    }
+    matchedRels.add(rel);
+  }
+  return matchedRels.size === byRel.size;
+}
+
 function validatePyout(pyout, childStatus) {
   if (!isObject(pyout) || !Number.isInteger(pyout.exitCode) || pyout.exitCode !== childStatus) return false;
   if (typeof pyout.stdoutLine !== 'string' || !pyout.stdoutLine) return false;
   const line = pyout.stdoutLine.replace(/\r?\n$/, '');
   if (/[\r\n]/.test(line)) return false;
+  if (Buffer.byteLength(line + '\n', 'utf-8') > MAX_STDOUT_BYTES) return false;
 
   let env;
   try {
@@ -120,7 +161,7 @@ function validatePyout(pyout, childStatus) {
   const noFiles = pyout.targetDir == null && pyout.files.length === 0 && env.artifacts.length === 0;
   if (env.status === 'ok' || env.status === 'empty') {
     const hasFiles = typeof pyout.targetDir === 'string' && pyout.targetDir.length > 0 &&
-      pyout.files.length > 0 && env.artifacts.length === pyout.files.length;
+      pyout.files.length > 0 && validArtifactManifestMatch(pyout.targetDir, env.artifacts, pyout.files);
     return env.error === null && isObject(env.data) && (noFiles || hasFiles);
   }
 

@@ -11,6 +11,7 @@ import {
   createPrivateTempDir,
   filterSafeStderr,
   commitStageOutputs,
+  readBoundedJsonFile,
   resolveManagedPython,
 } from './vse_runtime.mjs';
 
@@ -43,8 +44,8 @@ function run() {
 
   let req;
   try {
-    req = JSON.parse(readFileSync(reqPath, 'utf-8'));
-    if (!req || typeof req.candidateDir !== 'string' || !req.candidateDir.trim()) {
+    req = readBoundedJsonFile(reqPath, 2 * 1024 * 1024);
+    if (!req || typeof req !== 'object' || Array.isArray(req) || typeof req.candidateDir !== 'string' || !req.candidateDir.trim()) {
       throw new Error('invalid_candidate_dir');
     }
     assertSafeDirChain(req.candidateDir);

@@ -71,6 +71,52 @@ def test_schema_mismatch_and_no_database_creation(tmp_path):
     assert code == 20 and reply["error"] == {"code": "schema_missing", "retryable": False}
 
 
+def test_desktop_conclusions_read_only_and_scoped_to_exact_project(tmp_path):
+    from plugins.sign_daily.service import SnapshotStore
+    from services.agent_cli.aipro import _read_desktop_conclusions_readonly
+    from services.agent_cli.contract import Root
+
+    root = Root(str(tmp_path), None)
+    directory = tmp_path / "data"
+    directory.mkdir()
+    path = directory / "vse_toolbox.db"
+    with closing(sqlite3.connect(path)) as db:
+        assert _read_desktop_conclusions_readonly(root, "DEMO-A").get("同零件") is None
+        store = SnapshotStore(db, "p_sign_daily_")
+        _, migrate = store.migration()
+        migrate(db)
+        db.executemany(
+            f"INSERT INTO {store.conclusion_table} (project, part_key, include, auto_result, rule_id)"
+            " VALUES (?, '同零件', ?, 'hit', 'R1')",
+            [("DEMO-A", 1), ("DEMO-B", 0)],
+        )
+        db.commit()
+
+    before = path.read_bytes()
+    selected = _read_desktop_conclusions_readonly(root, "DEMO-A")
+    assert selected.get("同零件") is True and selected.get("缺失零件") is None
+    assert _read_desktop_conclusions_readonly(root, "DEMO-B").get("同零件") is False
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("include", ["0", 2, None])
+def test_desktop_conclusions_reject_non_boolean_storage_values(tmp_path, include):
+    from services.agent_cli.aipro import _read_desktop_conclusions_readonly
+    from services.agent_cli.contract import EXIT, Failure, Root
+
+    directory = tmp_path / "data"
+    directory.mkdir()
+    with closing(sqlite3.connect(directory / "vse_toolbox.db")) as db:
+        # No affinity or NOT NULL constraint, so SQLite preserves the stored type.
+        db.execute("CREATE TABLE p_sign_daily_long_cycle_conclusion (project TEXT, part_key TEXT, include)")
+        db.execute("INSERT INTO p_sign_daily_long_cycle_conclusion VALUES ('DEMO-A', '同零件', ?)", (include,))
+        db.commit()
+
+    with pytest.raises(Failure, match="evidence_incomplete") as caught:
+        _read_desktop_conclusions_readonly(Root(str(tmp_path), None), "DEMO-A")
+    assert caught.value.status == "db_unavailable" and EXIT[caught.value.status] == 20
+
+
 def _phase_db(root, name):
     directory = root / "data"
     directory.mkdir(parents=True)

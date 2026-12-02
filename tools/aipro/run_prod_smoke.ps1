@@ -14,6 +14,9 @@ param(
     [string]$VseDataRoot = "",
     [string]$WorkspaceProject = "",
     [string]$TestEncryptedXlsx = "",
+    [string]$TestRealIbomXlsx = "",
+    [string]$RealProject = "",
+    [int]$RealUpstreamTotal = -1,
     [string]$SignProject = "DEMO-A",
     [string]$BusinessDate = "2026-11-24"
 )
@@ -45,6 +48,11 @@ New-Item -ItemType Directory -Path $RunnerTemp | Out-Null
 
 $LogLines = New-Object System.Collections.Generic.List[string]
 $Failures = New-Object System.Collections.Generic.List[string]
+$MandatoryPass = 0
+$MandatoryFail = 0
+$OptionalPass = 0
+$OptionalFail = 0
+$OptionalSkip = 0
 
 function Log([string]$msg) {
     $ts = Get-Date -Format "HH:mm:ss"
@@ -53,13 +61,20 @@ function Log([string]$msg) {
     $LogLines.Add($line)
 }
 
-function Pass([string]$id, [string]$detail) {
+function Pass([string]$id, [string]$detail, [switch]$Optional) {
     Log "PASS [$id] $detail"
+    if ($Optional) { $script:OptionalPass++ } else { $script:MandatoryPass++ }
 }
 
-function Fail([string]$id, [string]$detail) {
+function Fail([string]$id, [string]$detail, [switch]$Optional) {
     Log "FAIL [$id] $detail"
     $Failures.Add("[$id] $detail")
+    if ($Optional) { $script:OptionalFail++ } else { $script:MandatoryFail++ }
+}
+
+function SkipOpt([string]$id, [string]$detail) {
+    Log "SKIP [$id] $detail"
+    $script:OptionalSkip++
 }
 
 # ── 1. 定位受管 Node 与受管 Python ─────────────────────────────────────
@@ -177,6 +192,15 @@ function Get-ReplySummaryTag([string]$stdoutText) {
     } catch {
         return "status=non_json error=-"
     }
+}
+
+function Get-SafeStderrTag([string]$stderrText) {
+    if (-not $stderrText) { return "stderr=empty" }
+    $first = ($stderrText -split "`r?`n" | Where-Object { $_ -ne "" } | Select-Object -First 1)
+    if ($first -match '^(IDC_INPUT_ERROR:|runtime_error:)\s*([A-Za-z0-9_/-]{1,80})$') {
+        return "stderr=$($Matches[1])$($Matches[2])"
+    }
+    return "stderr=redacted"
 }
 
 try {
@@ -325,6 +349,57 @@ try {
         Fail "C1-4a-ibom-verify" "缺失核验脚本（verify_ibom_connector_xlsx.mjs）或合成 iBOM 样本"
     }
 
+    # ── C1-4a-r7: 真实形态合成 iBOM（含 /[], 项目名、日期单号、12人完整MD、连续两天基线与错基线告警） ─
+    $r7D1 = Join-Path $samplesDir "demo_sign_report_ibom_realistic_d1.xlsx"
+    $r7D2 = Join-Path $samplesDir "demo_sign_report_ibom_realistic_d2.xlsx"
+    $r7Wrong = Join-Path $samplesDir "demo_sign_report_ibom_wrong_proj.xlsx"
+    if ((Test-Path -LiteralPath $r7D1) -and (Test-Path -LiteralPath $r7D2) -and (Test-Path -LiteralPath $r7Wrong)) {
+        $r7Proj = "DEMO/A [CKD], 总成"
+        $r7RelBase = ".prod-smoke-out/" + (Split-Path -Leaf $OutRoot)
+        $r7OkOut = "$r7RelBase/daily-20261202-01"
+        $r7RejOut = "$r7RelBase/daily-20261202-02"
+        $r7Run = Invoke-Runner $SignRunner @(
+            "sign-daily", "show", "--project", $r7Proj, "--business-date", "2026-11-24",
+            "--input-file", "samples/demo_sign_report_ibom_realistic_d2.xlsx",
+            "--baseline-file", "samples/demo_sign_report_ibom_realistic_d1.xlsx", "--baseline-date", "2026-11-23",
+            "--summary-md", "--remind", "--out-dir", $r7OkOut
+        ) $Root
+        $r7RejRun = Invoke-Runner $SignRunner @(
+            "sign-daily", "show", "--project", $r7Proj, "--business-date", "2026-11-24",
+            "--input-file", "samples/demo_sign_report_ibom_realistic_d2.xlsx",
+            "--baseline-file", "samples/demo_sign_report_ibom_wrong_proj.xlsx", "--baseline-date", "2026-11-23",
+            "--summary-md", "--remind", "--remind-limit", "120", "--out-dir", $r7RejOut
+        ) $Root
+        if ($r7Run.ExitCode -eq 0 -and $r7RejRun.ExitCode -eq 0) {
+            $jR7 = ($r7Run.Stdout.Trim() | ConvertFrom-Json).data
+            $jR7Rej = ($r7RejRun.Stdout.Trim() | ConvertFrom-Json).data
+            $mdOk = [System.IO.File]::ReadAllText((Join-Path $OutRoot "daily-20261202-01\3D单签署进展汇总.md"), [Text.UTF8Encoding]::new($false))
+            $mdRej = [System.IO.File]::ReadAllText((Join-Path $OutRoot "daily-20261202-02\3D单签署进展汇总.md"), [Text.UTF8Encoding]::new($false))
+            $remRej = [System.IO.File]::ReadAllText((Join-Path $OutRoot "daily-20261202-02\remind.txt"), [Text.UTF8Encoding]::new($false)).TrimEnd("`r", "`n")
+            $r7Checks = (
+                $jR7.project -eq $r7Proj -and
+                $jR7.progress.newlyCompletedCount -eq 1 -and
+                $mdOk.Contains("IBOM-20261202-001") -and
+                $mdOk.Contains("202612010001") -and
+                $mdOk.Contains("演示甲12") -and
+                (-not $mdOk.Contains("当前展示前")) -and
+                $jR7Rej.provenance.baselineRejected -eq $true -and
+                $mdRej.Contains("指定基线未覆盖本项目，本次仅展示当日数据。") -and
+                $remRej.Length -le 120 -and
+                $remRej.Contains("指定基线未覆盖本项目，本次仅展示当日数据。")
+            )
+            if ($r7Checks) {
+                Pass "C1-4a-r7-realshape" "r7 真实形态合成 iBOM 闭环通过（/[], 项目名、3 类业务单号、12 人完整 MD、D1→D2 进展、错基线 120 字告警）"
+            } else {
+                Fail "C1-4a-r7-realshape" "r7 真实形态合成 iBOM 断言未全满足"
+            }
+        } else {
+            Fail "C1-4a-r7-realshape" "r7 真实形态合成 iBOM 运行失败 okExit=$($r7Run.ExitCode)/$(Get-ReplySummaryTag $r7Run.Stdout) rejExit=$($r7RejRun.ExitCode)/$(Get-ReplySummaryTag $r7RejRun.Stdout)"
+        }
+    } else {
+        Fail "C1-4a-r7-realshape" "缺失 r7 真实形态合成 iBOM 样本（samples/demo_sign_report_ibom_realistic_*.xlsx）"
+    }
+
     # ── C1-6: 输出不覆盖与非法参数边界 ───────────────────────────────────
     $resDup = Invoke-Runner $SignRunner @(
         "sign-daily", "show", "--project", "DEMO-A", "--business-date", "2026-11-24",
@@ -334,7 +409,7 @@ try {
     if ($resDup.ExitCode -eq 21 -and $dupJson.error.code -eq "output_exists") {
         Pass "C1-6a" "已有目标目录正确拒绝覆盖（exit 21 / output_exists）"
     } else {
-        Fail "C1-6a" "预期 exit 21/output_exists，实际 exit=$($resDup.ExitCode)"
+        Fail "C1-6a" "预期 exit 21/output_exists，实际 exit=$($resDup.ExitCode) $(Get-ReplySummaryTag $resDup.Stdout)"
     }
 
     $resBadFlag = Invoke-Runner $SignRunner @(
@@ -345,7 +420,7 @@ try {
     if ($resBadFlag.ExitCode -eq 21 -and $badJson.error.code -eq "artifact_options" -and $resBadFlag.Stderr.StartsWith("IDC_INPUT_ERROR:")) {
         Pass "C1-6b" "冲突扩展参数正确返回 exit 21 + IDC_INPUT_ERROR: 且无堆栈泄露"
     } else {
-        Fail "C1-6b" "冲突参数返回异常 exit=$($resBadFlag.ExitCode) stderr=$($resBadFlag.Stderr.Trim())"
+        Fail "C1-6b" "冲突参数返回异常 exit=$($resBadFlag.ExitCode) $(Get-ReplySummaryTag $resBadFlag.Stdout) $(Get-SafeStderrTag $resBadFlag.Stderr)"
     }
     Assert-NoTempLeak "C1-6c"
 
@@ -354,7 +429,7 @@ try {
     if ($valRes.ExitCode -eq 0 -and $valRes.Stdout -match "结构自检通过") {
         Pass "C1-5a-val" "WorkPackage validate.mjs 通过"
     } else {
-        Fail "C1-5a-val" "validate.mjs 失败 exit=$($valRes.ExitCode) $($valRes.Stdout)"
+        Fail "C1-5a-val" "validate.mjs 失败 exit=$($valRes.ExitCode) $(Get-SafeStderrTag $valRes.Stderr)"
     }
 
     $wpOutA = Join-Path $OutRoot "wp-selftest-rule"
@@ -399,23 +474,25 @@ try {
         $fmOk = @(@(0, 10) -contains $fmRes.ExitCode)[0]
         $tirOk = ($tirRes.ExitCode -eq 0) -or ($tirRes.ExitCode -eq 11 -and $null -ne $jTir -and $jTir.error.code -eq "tir_report_absent")
         if ($ovOk -and $fmOk -and $tirOk) {
-            Pass "C1-3-read" "本机 VSE 只读查询全部通过（overview=$($ovRes.ExitCode), forms=$($fmRes.ExitCode), tir=$($tirRes.ExitCode)）"
+            Pass "C1-3-read" "本机 VSE 只读查询全部通过（overview=$($ovRes.ExitCode), forms=$($fmRes.ExitCode), tir=$($tirRes.ExitCode)）" -Optional
         } else {
-            Fail "C1-3-read" "本机 VSE 数据库读取存在失败（overview=$($ovRes.ExitCode)/$(Get-ReplySummaryTag $ovRes.Stdout), forms=$($fmRes.ExitCode)/$(Get-ReplySummaryTag $fmRes.Stdout), tir=$($tirRes.ExitCode)/$(Get-ReplySummaryTag $tirRes.Stdout)）"
+            Fail "C1-3-read" "本机 VSE 数据库读取存在失败（overview=$($ovRes.ExitCode)/$(Get-ReplySummaryTag $ovRes.Stdout), forms=$($fmRes.ExitCode)/$(Get-ReplySummaryTag $fmRes.Stdout), tir=$($tirRes.ExitCode)/$(Get-ReplySummaryTag $tirRes.Stdout)）" -Optional
         }
         if ($dbFile -and $dbHashBefore) {
             $dbHashAfter = (Get-FileHash -LiteralPath $dbFile -Algorithm SHA256).Hash
             if ($dbHashBefore -eq $dbHashAfter) {
-                Pass "C1-3-ro" "vse_toolbox.db SHA-256 前后完全一致（严格零写入）"
+                Pass "C1-3-ro" "vse_toolbox.db SHA-256 前后完全一致（严格零写入）" -Optional
             } else {
-                Fail "C1-3-ro" "警告：vse_toolbox.db 哈希发生变化（请核对是否同时有桌面端在写入）"
+                Fail "C1-3-ro" "警告：vse_toolbox.db 哈希发生变化（请核对是否同时有桌面端在写入）" -Optional
             }
         } else {
-            Log "SKIP [C1-3-ro] 未指定 -VseDataRoot 或未定位到 vse_toolbox.db，跳过哈希对比"
+            SkipOpt "C1-3-ro" "未指定 -VseDataRoot 或未定位到 vse_toolbox.db，跳过哈希对比"
         }
+    } else {
+        SkipOpt "C1-3" "未传 -TestLocalDb，跳过本机 VSE 库只读对接"
     }
 
-    # 可选：受保护的输入应停止，诊断仅记录状态。
+    # 可选 C1-4b：受保护的输入应停止，诊断仅记录状态。
     if ($TestEncryptedXlsx) {
         $encFull = (Resolve-Path -LiteralPath $TestEncryptedXlsx).Path
         $encDir = Split-Path -Parent $encFull
@@ -426,11 +503,42 @@ try {
         ) $encDir
         $reply = $rNoCom.Stdout.Trim() | ConvertFrom-Json
         if ($rNoCom.ExitCode -eq 13 -and $reply.error.code -eq "protected_workbook") {
-            Pass "C1-4b-block" "受保护文件已阻断"
+            Pass "C1-4b-block" "受保护文件已阻断（exit 13 / protected_workbook）" -Optional
         } else {
-            Fail "C1-4b-block" "未观察到预期阻断（exit=$($rNoCom.ExitCode)）"
+            Fail "C1-4b-block" "未观察到预期阻断（exit=$($rNoCom.ExitCode) $(Get-ReplySummaryTag $rNoCom.Stdout)）" -Optional
         }
         Assert-NoTempLeak "C1-4b-tmp"
+    } else {
+        SkipOpt "C1-4b" "未传 -TestEncryptedXlsx，跳过受保护工作簿阻断验证"
+    }
+
+    # 可选 C1-4c：真实授权明文 iBOM 报表只读核验与 inspect 预检（零业务明细落盘）
+    if ($TestRealIbomXlsx) {
+        $realFull = (Resolve-Path -LiteralPath $TestRealIbomXlsx).Path
+        $realDir = Split-Path -Parent $realFull
+        $realName = Split-Path -Leaf $realFull
+        $verArgs = @("--file", $realFull, "--json")
+        if ($RealUpstreamTotal -ge 0) { $verArgs += @("--smart-query-total", "$RealUpstreamTotal") }
+        $rRealVer = Invoke-Runner $ibomVerifier $verArgs $Root
+        if ($rRealVer.ExitCode -eq 0) {
+            $jRv = $rRealVer.Stdout.Trim() | ConvertFrom-Json
+            Pass "C1-4c-verify" "真实 iBOM 核验通过（columns=$($jRv.columns), rows=$($jRv.rows), serials=$($jRv.distinctNonEmptySerialCount), reconciled=$($jRv.reconciledWithUpstream)）" -Optional
+        } else {
+            Fail "C1-4c-verify" "真实 iBOM 核验失败 exit=$($rRealVer.ExitCode)" -Optional
+        }
+        $inspArgs = @("sign-daily", "inspect", "--business-date", $BusinessDate, "--input-file", $realName)
+        if ($RealProject) { $inspArgs += @("--project", $RealProject, "--review-offset", "0") }
+        $rRealInsp = Invoke-Runner $SignRunner $inspArgs $realDir
+        if ($rRealInsp.ExitCode -eq 0) {
+            $jRi = ($rRealInsp.Stdout.Trim() | ConvertFrom-Json).data
+            $revTotal = if ($jRi.reviewPage) { $jRi.reviewPage.total } else { @($jRi.reviewItems).Count }
+            Pass "C1-4c-inspect" "真实表单只读预检通过（variant=$($jRi.sourceVariant), projects=$(@($jRi.projects).Count), reviewTotal=$revTotal, ready=$($jRi.readyToShow)）" -Optional
+        } else {
+            Fail "C1-4c-inspect" "真实表单预检失败 exit=$($rRealInsp.ExitCode) $(Get-ReplySummaryTag $rRealInsp.Stdout)" -Optional
+        }
+        Assert-NoTempLeak "C1-4c-tmp"
+    } else {
+        SkipOpt "C1-4c" "未传 -TestRealIbomXlsx，跳过真实生产表单核验（生产签收须在公司终端实测为 PASS）"
     }
 } finally {
     if ($null -eq $prevManagedPy) { Remove-Item Env:IDC_AI_MANAGED_PYTHON -ErrorAction SilentlyContinue }
@@ -439,8 +547,14 @@ try {
 }
 
 Log ""
+Log "必测检查项统计：PASS=$MandatoryPass, FAIL=$MandatoryFail"
+Log "可选环境项统计：PASS=$OptionalPass, FAIL=$OptionalFail, SKIP=$OptionalSkip"
 if ($Failures.Count -eq 0) {
-    Log "=== 验收总结：全部自动检查项通过（0 失败）✓ ==="
+    if ($OptionalSkip -gt 0) {
+        Log "=== 验收总结：必测项全部通过（0 失败），另有 $OptionalSkip 项环境/真实表单项待现场实测 ==="
+    } else {
+        Log "=== 验收总结：全部必测及可选检查项通过（0 失败）✓ ==="
+    }
 } else {
     Log "=== 验收总结：存在 $($Failures.Count) 项失败 ==="
     foreach ($f in $Failures) { Log "  - $f" }

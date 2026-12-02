@@ -16,7 +16,7 @@ from services.deliverable_form_analysis import (
 )
 from services.deliverable_statistics import compute_form_statistics, row_stagnation
 
-from .contract import FORM_KEYS, OVERDUE, Failure, display, identifier, result, take
+from .contract import FORM_KEYS, OVERDUE, Failure, display, identifier, part_label, result, serial_identifier, take
 from .db_read import FORM_TABLES, db_error, form_rows, form_snapshots, json_value, read_snapshot
 from .paths import resolve_data_source
 
@@ -149,7 +149,7 @@ def _d5(rows, resolved, definition, vehicle, reply, limit):
     declared = {key: [item["serial"] for item in items] for key, items in coverage.items()}
     totals = links.summarize(rows, declared, definition, resolved_by_vehicle=coverage)
     details = [
-        {"vehicle": identifier(key), "serial": identifier(item["serial"]), "status": item["status"],
+        {"vehicle": identifier(key), "serial": serial_identifier(item["serial"]), "status": item["status"],
          "instanceNo": identifier(item["instance"]) if item["status"] == "matched" else None,
          "projectModel": display(item["projectModel"]) if item["status"] == "matched" else None}
         for key, items in sorted(coverage.items()) for item in items
@@ -182,9 +182,9 @@ def _focus(form, metric, definition, day, details):
             value = _positional_value(values, definition, label)
             return str(value).strip() if value is not None else None
 
-        record = identifier(cell(serial_label))
+        record = serial_identifier(cell(serial_label))
         instance = identifier(cell("实例号")) if form == D5 else None
-        part = next(filter(None, (identifier(cell(label)) for label in part_labels)), None)
+        part = next(filter(None, (part_label(cell(label)) for label in part_labels)), None)
         days = row_stagnation(form, row, day)
         overdue = row["overdueState"]
         status = display(dims.get("status"))
