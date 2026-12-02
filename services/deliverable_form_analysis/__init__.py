@@ -100,6 +100,8 @@ from services.deliverable_form_analysis._impl import (  # noqa: F401
     _filter_rows_by_section_rollup,
     _attach_section_rollup_target,
     _cost_summary,
+    physical_cost_metrics,
+    project_read_rows,
     summarize_form_rows,
     aggregate_daily_trend,
     build_form_snapshot,

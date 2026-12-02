@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import atexit
+import hashlib
 import json
 import os
 import shutil
@@ -63,6 +64,61 @@ hiddenimports += ['services.sign_daily_excel_probe']
 hiddenimports += ['services.sign_daily_excel_reader', 'services.excel_toolbox']
 hiddenimports += collect_submodules('win32com')
 hiddenimports += collect_submodules('xlwings')
+hiddenimports += [
+    '_vse_agent_sign',
+    '_vse_agent_sign.rules',
+    '_vse_agent_sign.settings',
+    '_vse_agent_sign.service',
+    '_vse_agent_sign.importer',
+    '_vse_agent_sign.mail',
+    '_vse_agent_sign.excel_proxy',
+    'services.agent_cli',
+    'services.agent_cli.aipro',
+    'services.agent_cli.contract',
+    'services.agent_cli.db_read',
+    'services.agent_cli.paths',
+    'services.agent_cli.sign_daily',
+    'services.agent_cli.sign_modules',
+    'services.agent_cli.sign_fixture',
+    'services.agent_cli.overview',
+    'services.agent_cli.forms',
+    'services.agent_cli.charts',
+    'services.agent_cli.artifacts',
+    'services.deliverable_form_analysis',
+    'services.deliverable_statistics',
+    'services.project_status_analytics',
+    'services.project_status_deliverable_analysis',
+    'services.data_model_vehicle_links',
+]
+
+
+def _stage_agent_sign(source):
+    temp = Path(tempfile.mkdtemp(prefix="vse_agent_sign_"))
+    atexit.register(shutil.rmtree, temp, ignore_errors=True)
+    package = temp / "_vse_agent_sign"
+    package.mkdir()
+    (package / "seeds").mkdir()
+    (package / "__init__.py").write_bytes(b"")
+    leaves = ("rules.py", "settings.py", "service.py", "importer.py", "mail.py", "excel_proxy.py")
+    seeds = ("roster.csv", "long_cycle.csv", "seed.json")
+    sha256 = {}
+    for name in (*leaves, "scheduled.py", "static/chart.js", "plugin.json", *(f"seeds/{seed}" for seed in seeds)):
+        raw = (source / name).read_bytes()
+        sha256[name] = hashlib.sha256(raw).hexdigest()
+        if name in leaves or name.startswith("seeds/"):
+            target = package / name
+            target.write_bytes(raw)
+            if hashlib.sha256(target.read_bytes()).hexdigest() != sha256[name]:
+                raise ValueError(f"Agent sign staging mismatch: {name}")
+    meta = package / "contract.json"
+    version = json.loads((source / "plugin.json").read_text(encoding="utf-8"))["version"]
+    meta.write_text(json.dumps({"version": version, "sha256": sha256}, sort_keys=True), encoding="utf-8")
+    datas = [(str(package / "seeds" / seed), "_vse_agent_sign/seeds") for seed in seeds]
+    return temp, [(str(meta), "_vse_agent_sign"), *datas]
+
+
+spec_root = Path(globals().get("SPECPATH") or Path(__file__).resolve().parent)
+agent_sign_dir, agent_sign_datas = _stage_agent_sign(spec_root / "plugins" / "sign_daily")
 # Selenium is used only by the optional CLI intranet scraper.  The WebUI
 # entrypoint does not import or expose that scraper, so collecting every
 # Selenium submodule needlessly adds roughly 28 MB to the standalone bundle.
@@ -72,7 +128,7 @@ a = Analysis(
     ['webui.py'],
     # tools/ 需在 pathex 上：worker 哨兵分支惰性导入 excel_worker_cli（tools 下），
     # 静态分析看不到这条动态导入，靠 hiddenimports + pathex 一并收进来。
-    pathex=['tools'],
+    pathex=['tools', str(agent_sign_dir)],
     binaries=[],
     datas=[
         ('web/templates', 'web/templates'),
@@ -80,6 +136,7 @@ a = Analysis(
         ('core/report_headers.json', 'core'),
         ('host/trusted_keys.json', 'host'),
         *version_datas,
+        *agent_sign_datas,
     ],
     hiddenimports=hiddenimports,
     hookspath=[],

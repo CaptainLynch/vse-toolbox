@@ -1,0 +1,143 @@
+{
+  "$schema": "workpackage.schema.json",
+  "id": "vse-sign-daily-digest",
+  "name": "3D数模签署日报与催办汇总",
+  "version": "0.1.0",
+  "description": "使用内嵌 VSE 确定性业务内核处理 3D 数模签署报表（本地 .txt / .xlsx、本机 VSE 归档库或演示数据），产出三张 SVG 图表与精准指标后，由 AI 基于结构化台账生成催办口径，最终由 Node 落盘明文汇总 Markdown 与弹窗提醒文本。",
+  "category": "研发工程",
+  "icon": "📊",
+  "inputs": [
+    {
+      "id": "report_file",
+      "label": "本日数模签署明细文件（可选，支持 .txt / .xlsx）",
+      "type": "file",
+      "accept": [".txt", ".xlsx"],
+      "multiple": false,
+      "required": false,
+      "hint": "上传导出的TDC 或 iBOM 官方 47 列数模明细（Unicode TAB .txt 或明文 .xlsx）。若留空且 mode 为 auto/archive，则自动读取本机 VSE 归档库。"
+    },
+    {
+      "id": "baseline_file",
+      "label": "对比基线文件（可选，支持 .txt / .xlsx）",
+      "type": "file",
+      "accept": [".txt", ".xlsx"],
+      "multiple": false,
+      "required": false,
+      "hint": "上传用于计算每日进展的早先日期官方报表；需同时填写下方「基线日期」。"
+    },
+    {
+      "id": "conclusions_file",
+      "label": "人工长周期复核结论文件（可选，.json）",
+      "type": "file",
+      "accept": [".json"],
+      "multiple": false,
+      "required": false,
+      "hint": "仅当离线文件命中待复核长周期件且经人工逐项确认后上传；须绑定本次输入/基线哈希、项目、日期与规则摘要。"
+    },
+    {
+      "id": "project",
+      "label": "车型项目代号",
+      "type": "text",
+      "required": false,
+      "placeholder": "例如：DEMO-A（演示模式留空默认为 DEMO-A）",
+      "hint": "与官方报表「项目/车型」列完全一致，如 DEMO-A。"
+    },
+    {
+      "id": "business_date",
+      "label": "业务日期（YYYY-MM-DD）",
+      "type": "text",
+      "required": false,
+      "placeholder": "默认取今天（北京时间），例如：2026-11-25",
+      "hint": "本地文件导入时作为数据截至日期，归档模式时匹配对应业务日。"
+    },
+    {
+      "id": "baseline_date",
+      "label": "基线日期（YYYY-MM-DD，上传基线文件时必填）",
+      "type": "text",
+      "required": false,
+      "placeholder": "须早于业务日期，例如：2026-11-24",
+      "hint": "仅当上传了对比基线文件时必填，且必须早于业务日期。"
+    },
+    {
+      "id": "data_source_mode",
+      "label": "数据源模式",
+      "type": "text",
+      "required": false,
+      "placeholder": "auto（默认）/ archive / file / fixture",
+      "hint": "auto：有上传文件走 file，否则读取本机 VSE 归档；fixture：内置虚构样本演示。"
+    },
+    {
+      "id": "data_root",
+      "label": "本机 VSE 数据根目录（可选）",
+      "type": "text",
+      "required": false,
+      "placeholder": "留空则自动探测本机 VSE-Toolbox 安装根",
+      "hint": "仅读取本机归档时需要；如 VSE 安装在非默认路径，可在此填绝对目录。"
+    },
+    {
+      "id": "remind_limit_chars",
+      "label": "弹窗提醒文本字符上限",
+      "type": "text",
+      "required": false,
+      "placeholder": "默认 700",
+      "hint": "对齐本机提醒弹窗（700 字符 / 32 折行以内），超出时自动保留高优逾期与待签项。"
+    }
+  ],
+  "stages": [
+    {
+      "id": "extract-sign",
+      "name": "① 确定性指标计算与出图（脚本）",
+      "goal": "通过内嵌 VSE 业务内核完成 47 列契约门禁、花名册科室归属、长周期与状态门禁检查，输出 sign_report.json 与三张 SVG 图表。",
+      "executor": {
+        "tool": "script",
+        "entrypoint": "scripts/extract_sign_run.mjs"
+      },
+      "outputs": [
+        { "role": "sign_report", "label": "确定性签署日报台账", "fileName": "sign_report.json", "mimeType": "application/json" },
+        { "role": "chart_external", "label": "图1 外区域会签未签单情况", "fileName": "external.svg", "mimeType": "image/svg+xml" },
+        { "role": "chart_sections", "label": "图2 内部科室会签未签单情况", "fileName": "sections.svg", "mimeType": "image/svg+xml" },
+        { "role": "chart_approval", "label": "图3 审批未签单情况", "fileName": "approval.svg", "mimeType": "image/svg+xml" }
+      ]
+    },
+    {
+      "id": "draft-nudges",
+      "name": "② 责任人催办口径与风险提炼（AI）",
+      "goal": "基于确定性 sign_report.json 的待签责任人与逾期清单，判定每条待办的催办优先级与≤40字精准催办话术，输出 nudge_plan.json。",
+      "executor": {
+        "tool": "agent",
+        "allowedTools": ["task_context_read", "task_candidate_put_json", "task_step_submit_result"],
+        "instruction": "你是研发工程主管的 3D 数模签署日报助手。请先使用 task_context_read 读取 Prior verified artifacts 中 role=sign_report 文件（sign_report.json）的绝对路径（原样使用路径，禁止自行拼接）。\n\nsign_report.json 结构：{schemaVersion, source, remindLimitChars, data:{project, businessDate, dataDate, stale, scope, summary:{total, longCycle}, progress, overdueItems, regressItems, ownerGroups:[{owner, area, flowCount, total, returned, items:[{serial, stage, days, addSign, returned, external}]}], longCycle, gates, provenance}, meta}。\n\n任务：\n1) 遍历 data.ownerGroups 的每位责任人（owner）及其 items：\n   - 为责任人判定 priority：P0（名下含已申请 >=14 天、退回 returned=true、或加签 addSign=true 流程）/ P1（含 >=7 天在途或外区会签）/ P2（常规在途待签）。\n   - 为该责任人拟一条 ≤40 字的整体催办口径 nudge，以及为名下每条紧急 item（serial）拟一句 ≤36 字的具体催办语（直接点出单号与当前阶段，语气干练不客套）。\n2) 提炼 today_focus（今天最需推动的 3~5 项，每条 ≤30 字）与跨科室风险 risks（如某科室积压或退回/长周期异常，≤3 条）。\n3) 写出一句 ≤40 字的总体判断 overall。\n4) 使用 task_candidate_put_json（role=nudge_plan, fileName=nudge_plan.json）写出结果。\n\n【严格纪律】\n- 严禁篡改、推算或编造任何流水单号、责任人姓名、科室、天数与签署率百分比；一律原样引用 sign_report.json。\n- 禁止中途提问；若 ownerGroups 为空，则 owners 为空数组并在 overall 注明当前无在途待办。\n\n【nudge_plan.json 结构】\n{\n  \"overall\": \"<≤40字总体判断>\",\n  \"owners\": [\n    {\n      \"owner\": \"<与ownerGroups一致>\",\n      \"priority\": \"P0|P1|P2\",\n      \"nudge\": \"<≤40字催办口径>\",\n      \"items\": [{\"serial\": \"<流水单号>\", \"nudge\": \"<≤36字单据催办语>\"}]\n    }\n  ],\n  \"today_focus\": [\"<≤30字聚焦事项>\"],\n  \"risks\": [\"<≤50字跨科室或长周期风险>\"]\n}\n\n完成后调用 task_step_submit_result（artifacts 填 nudge_plan.json 的 artifactRef），summary 报告责任人总数与 P0/P1/P2 分布。"
+      },
+      "dependsOn": ["extract-sign"],
+      "inputs": ["sign_report"],
+      "outputs": [
+        { "role": "nudge_plan", "label": "AI 催办口径与优先级", "fileName": "nudge_plan.json", "mimeType": "application/json" }
+      ]
+    },
+    {
+      "id": "render-deliverables",
+      "name": "③ 生成明文汇总与弹窗提醒（脚本）",
+      "goal": "核验确定性指标与催办口径，落盘明文汇总、弹窗提醒及 nudge_plan_verified.json；可选口径缺失时使用确定性规则。",
+      "executor": {
+        "tool": "script",
+        "entrypoint": "scripts/render_sign_run.mjs"
+      },
+      "dependsOn": ["draft-nudges"],
+      "inputs": ["sign_report", "nudge_plan"],
+      "outputs": [
+        { "role": "summary_md", "label": "3D单签署进展汇总(Markdown)", "fileName": "3D单签署进展汇总.md", "mimeType": "text/markdown" },
+        { "role": "remind_txt", "label": "弹窗提醒文本", "fileName": "remind.txt", "mimeType": "text/plain" },
+        { "role": "nudge_plan_verified", "label": "已核验催办口径", "fileName": "nudge_plan_verified.json", "mimeType": "application/json" }
+      ]
+    }
+  ],
+  "deliverables": [
+    { "role": "summary_md", "label": "3D单签署进展汇总(Markdown)", "fileName": "3D单签署进展汇总.md", "path": "output/3D单签署进展汇总.md", "mimeType": "text/markdown" },
+    { "role": "remind_txt", "label": "弹窗提醒文本", "fileName": "remind.txt", "path": "output/remind.txt", "mimeType": "text/plain" },
+    { "role": "chart_external", "label": "图1 外区域会签未签单情况", "fileName": "external.svg", "path": "output/external.svg", "mimeType": "image/svg+xml" },
+    { "role": "chart_sections", "label": "图2 内部科室会签未签单情况", "fileName": "sections.svg", "path": "output/sections.svg", "mimeType": "image/svg+xml" },
+    { "role": "chart_approval", "label": "图3 审批未签单情况", "fileName": "approval.svg", "path": "output/approval.svg", "mimeType": "image/svg+xml" },
+    { "role": "sign_report", "label": "确定性签署日报台账(留痕)", "fileName": "sign_report.json", "path": "output/sign_report.json", "mimeType": "application/json" },
+    { "role": "nudge_plan_verified", "label": "已核验催办口径", "fileName": "nudge_plan_verified.json", "path": "output/nudge_plan_verified.json", "mimeType": "application/json" }
+  ]
+}
