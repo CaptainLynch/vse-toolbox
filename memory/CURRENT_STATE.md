@@ -3,45 +3,43 @@
 > 本文件受 40KB 上限约束（AGENTS.md 上下文治理）。恢复状态先读「当前前沿」，不要通读全文；更早条目在
 > [2026-11-17 归档](archive/CURRENT_STATE_ARCHIVE_20261117.md) 与 [2026-10-23 归档](archive/CURRENT_STATE_ARCHIVE_20261023.md)。
 
-## 当前前沿（2026-12-02 · feat/company-ai-agent · IDC AI Pro r7 生产直测真实表单版——双包解压冒烟通过，生产表单待验）
+## 当前前沿（2026-12-02 · feat/company-ai-agent · IDC AI Pro r8 双源离线合并 + 外置配置 + 零额度本地手操工具——双包解压冒烟通过，真实 TDC 与双源待授权终端签收）
 
-**分支与里程碑状态**：分支 `feat/company-ai-agent`（源码提交 `474c7f1`，前序 `r6` 基线 `12c6b42` / `e4a7ff6`）。已完成 **Astra 统一架构设计 + 4-Wave `r7` 生产直测真实表单改造**（Wave 1 由 `gpt-6.2-sol` 实施验证，Wave 2–4 经用户授权由主控严格按 Astra 规格落地并通过全套测试与双包解包冒烟）。**当前交付状态：`双包解压冒烟通过，生产表单待验`**（本机为开发构建机，尚未在公司授权终端跑真实生产 iBOM 表单与真实透明加密样本）。
+**分支与里程碑状态**：分支 `feat/company-ai-agent`（`r8` 源码提交 `1d0f49f`，前序 `r7` 基线 `474c7f1` / `82a2e86`）。已完成 **Codex Astra 方案复核与定案 + 4-Wave `r8` 落地**（Wave 1–3 由主力 `codex` / `gpt-6.2-sol` 完成，Wave 4 主账户触达额度上限后按用户授权切备选 `ChatGPT - team` / `gpt-6.2-sol` 完成，主控独立完成全量回归与双包解包冒烟验收）。**当前交付状态（两层诚实签收）**：
+- **已验证**：`r8` 内部生产包与纯脱敏联调包均完成空目录解包、205/205 文件双向 `SHA256SUMS.txt` 校验、防泄漏全扫描及完整 `run_prod_smoke.ps1` 必测 **19 PASS / 0 FAIL**；前序 `r7`（`474c7f1`）已由用户在生产终端完成真实 iBOM 报表导出、分析与出图验证；
+- **待签收**：`r8` 真实公司授权终端上的 **TDC 连接器导表核验（`C1-4d`）与真实 TDC+iBOM 双源 8 件套生成** 尚待现场授权终端实测签收（同时补齐 `C1-4b` 真实加密样本与 `C1-5c` WorkPackage 宿主联调）。
 
-**`r7` 核心落地（已验证）**：
-1. **Wave 1 — 桌面结论读库、256 字项目名、字段级精准脱敏与项目级分桶隔离**：
-   - 修正 `services/agent_cli/db_read.py` / `aipro.py` 桌面端长周期结论表名为单数 `p_sign_daily_long_cycle_conclusion`（与 `plugins/sign_daily/service.py:82` 一致，JSON 确认文件 `kind` 仍保留复数 `sign_daily_long_cycle_conclusions`）；单次只读快照按 `project` 查询，严格校验 `include` 仅接受整数 `0`/`1`（损坏值 fail-closed 返回 `20 / db_unavailable`，未显式选库时零 DB 访问）；
-   - 签署项目名扩至 256 Unicode 码点并放行真实业务符号 `/,[]`（`sign_project_text` / `sign_project_display`），敏感或不可安全回显的项目/复核键返回 `13 / gate_unverified`；
-   - 新增字段作用域白名单 `serial_identifier` / `part_label` / `output_segment_safe`（真实日历校验日期型目录名），保住真实流水单号、10 位零件号与日期目录不被误脱敏，同时严格保留 `display()` 的邮箱/手机号/令牌/工号/绝对路径红线；
-   - `sign-daily inspect` 改为先按项目分桶再按流水号去重，与 `show` 项目计数 100% 对齐。
-2. **Wave 2 — `inspect` 摘要绑定显式分页与完整复核集门禁**：
-   - `contract.py` 将 `reviewItems` 设为不可静默截断列表；`sign-daily inspect` 新增 `--review-offset` / `--review-digest`（显式传参时返回可选 `reviewPage`），按精确 UTF-8 字节预算（≤ 32,768 B）装页，突破原 100 项硬限且绝不静默丢项；
-   - 新增 `512 KiB` `--conclusions-file` 读取前预算预检，并补齐 `schemas/agent_cli_aipro_v1.schema.json`（兼容 r6/r7 载荷）与错误码（`review_digest_mismatch`、`conclusions_budget_exceeded`、`review_item_unrenderable`、`invalid_review_offset`、`review_digest_required`）；选定 `--project` 时跳过无关脏项目行避免 DoS。
-3. **Wave 3 — 全量 Markdown 责任人明细、错基线优先告警、WP 完整台账与发布前强门禁**：
-   - `sign_daily.py` 新增 `build_full_owner_groups()`，Markdown 日报渲染全量确定性排序待签明细（不再截断前 10 人），超 2 MiB 返回 `13 / artifact_budget_exceeded` 整批零落盘；
-   - `baselineRejected` 时在 Markdown 指标区之前及 `remind.txt` 120 字短模板（含空待办与多待办场景）中保留「指定基线未覆盖本项目，本次仅展示当日数据。」显式告警；
-   - WorkPackage `sign_report.json` 写出 `fullOwnerGroups`（8 MiB 预算门禁），`_verify_sign_report_doc` 兼容 r6（附加非完整提示）与 r7 完整台账，非 `file` 模式传基线快照返回 `21 / binding_conflict`；
-   - `vse_runtime.mjs` 读 JSON 自动剥离至多一个 UTF-8 BOM；`vse_run.mjs` 强制 `32,768 B` stdout 上限与 `artifacts` ↔ `pyout.files` 1 对 1 哈希/路径核对后方可落盘；`verify_ibom_connector_xlsx.mjs` 明确仅对账匹配时 `reconciledWithUpstream=true`。
-4. **Wave 4 — 双包全量防泄漏扫描、空暂存单入口组装与真实形态冒烟**：
-   - `tools/build_aipro_pkgs.py` 升级 `verify_sanitized_bundle()` 覆盖全部 784 行花名册记录、`.xlsx` 内嵌 XML / `samples/` 全量姓名、UTF-16 `.txt` 与 `.md` 指南，报错只报类别+路径不回显泄漏值；新增 `--deploy-zip` 空暂存自包含打包与纯合成 r7 真实形态 D1/D2/错基线样本；
-   - `tools/aipro/run_prod_smoke.ps1` 拆分必测项/可选环境项统计，剥离错误分支原始输出，必测 `C1-4a-r7-realshape`，新增可选 `-TestRealIbomXlsx` / `-RealProject` / `-RealUpstreamTotal` 现场实测开关；同步更新两份部署/验收指引。
+**`r8` 核心落地（`1d0f49f`，`v1` Schema 零改动）**：
+1. **Wave 1 — 离线双源合并引擎、v2 协议、核验器与 WP 双槽**：
+   - 新增 `services/agent_cli/aipro_dual.py` 与 `schemas/agent_cli_aipro_v2.schema.json`（`schemaVersion: "2.0"`，须显式 `--response-schema 2.0` 启用，未传时任何 v2 参数直接 fail-closed 返回 v1 `21 / invalid_arguments`）；`schemas/agent_cli_aipro_v1.schema.json` 保持 0 字节变更；
+   - 支持同项目 TDC 47 列 + iBOM 47 列离线合并与异名项目映射（`--tdc-project`）、连续两天双源对称基线（`--tdc-baseline-file`），四槽共享 15 MiB / 5,000 行预算，按项目隔离后投影到规范项目名，重叠单全量 9 类指纹核验（含丢弃侧同单多行与数字状态码门禁），任一冲突在 `inspect` 报告原因且 `show` 返回 `13 / dual_source_conflict` 整批零成品；
+   - `verify_ibom_connector_xlsx.mjs` 支持 `--expected-variant tdc|ibom|auto` 与原始行数字状态码扫描；`vse_run.mjs` 发布前强核对请求版本、清单哈希、成品集合与字节；WorkPackage 扩展双源槽位（单源继续沿用 v1）且兼容 r6/r7/r8 台账。
+2. **Wave 2 — 外置只读配置叠算、规范规则执行序与三编码往返**：
+   - 新增 `services/agent_cli/aipro_settings.py`，在 `--config-dir` 下实现外置只读校验、`overlay` / `replace` 叠算、墓碑、规则禁用与按实际执行序计算 `ruleConfigDigest`，支持 UTF-8 CSV / GBK CSV / UTF-16 TSV 双向导入导出；
+   - `vse_run.mjs` 严守只读边界（拒绝 `config-op`），外置历史决策仅在 `inspect` 预填 `configDecision` / `configDecisionDrifted`、绝不绕过人工确认门禁；Markdown 在标题下披露来源、配置模式、种子版本与摘要前 12 位，不泄本机配置路径；`aipro.py` 私有 `config-op` 提供预览摘要契约供写侧锁内重验。
+3. **Wave 3 — 统一零额度本地手操工具（`vse_local.mjs` + `手操出日报.bat`）与严格 8 件高清出图**：
+   - 新增 `tools/aipro/vse_local.mjs` 与 Windows 双击入口 `tools/aipro/手操出日报.bat`（交互菜单 + CLI 同源，0 Agent 调用、无需桌面 VSE-Toolbox），复用 IDC AI Pro 受管 `node.exe` + 受管 Python + 内嵌 `vse_core` / `vse_run.mjs`；
+   - 支持单源/双源（含异名项目独立选择与自动翻页复核）、外置花名册/长周期规则维护、5 份备份恢复与 iBOM/TDC 核验；强制 `--require-full-bundle` 产出精确 8 件明文成品（3 张高清中文 PNG + 3 张 SVG + 全量 MD + 700 字 `remind.txt`），任一 PNG 渲染失败返回 `13 / rich_png_unavailable` 整批零落盘；成品先暂存目标父目录后原子发布，成功后才更新历史决策台账；写配置在锁内复算预览摘要并保留最近 5 份备份。
+4. **Wave 4 — 双包组装、全量防泄漏扫描升级、冒烟脚本与文档地图同步**：
+   - `tools/build_aipro_pkgs.py` 将 `vse_local.mjs`、`手操出日报.bat`、`agent_cli_aipro_v2.schema.json` 及两天合成 TDC 样本打入双包根/样本目录（原有 7 个样本逐字节不变），双包均阻断运行态配置/决策文件进入分发包；升级 `verify_sanitized_bundle()` 覆盖 784 行花名册、`.bat`、GBK 文本与 XLSX 内部 XML；
+   - `tools/aipro/run_prod_smoke.ps1` 新增 `C1-4a-tdc-verify`、`C1-4a-r8-dual`、`C1-4a-r8-config`、`C1-4a-r8-local`、`C1-4a-r8-tmp` 必测项与可选 `-TestRealTdcXlsx`（`C1-4d`），并将产物写至解包目录旁 `<目录名>.prod-smoke-out`；同步更新 `SKILL.md`、两份部署/验收指引与 `PROJECT_MAP.md`。
 
-**本轮验证证据（2026-12-02，`474c7f1`）**：
-- **仓库自动化验证**：13 个测试文件聚焦回归 **`427 passed, 0 failed`**（160.04s，`.runtime/r7-final-pytest.log`）；改动 Python 文件 `flake8` **0 警告**；`python tools/generate_project_map.py --check` **0 漂移**；`git diff --check` **0 告警**。
-- **双 `r7` 分发包（均经空目录解包、191/191 文件双向 `SHA256SUMS.txt` 校验、`run_prod_smoke.ps1` 必测 14/14 PASS / 0 FAIL / 可选 3 SKIP）**：
-  - 内部生产包（**仅限授权终端**）：`dist/aipro-prod-test/vse-aipro-deploy-20261202-r7.zip`（`1,019,993` B，SHA-256 `b9f2cacfee4984d7b560bcfc4d9f713a79fe5dd8df72d838dc2fe7e01fdeb4d8`；3 份 `vse_core` 均含完整 784 人花名册种子；冒烟日志 `.runtime/r7-smoke-internal.txt`）；
-  - 纯脱敏联调包（可交 AI Pro 产品侧）：`dist/aipro-prod-test/vse-aipro-partner-sanitized-20261202-r7.zip`（`1,003,807` B，SHA-256 `bbc5a89de3ca74bf402ff7686075c35669c058f38380cd3fc1baaca2ace241bf`；通过升级版 `verify_sanitized_bundle` 且 3 份 `vse_core` 均为合成脱敏种子；冒烟日志 `.runtime/r7-smoke-sanitized.txt`）。
-- **前序真机参考**：`r6` 已在公司生产终端 `test5` 完成首轮真实 iBOM 导出闭环（12 单 / 4 复核项 / 8 件明文成品 / `vse_toolbox.db` 零写入）。
+**本轮验证证据（2026-12-02，`1d0f49f`）**：
+- **仓库自动化验证**：16 个测试文件全量聚焦回归 **`511 passed, 0 failed`**（291.40s，`.runtime/r8-final-pytest.log`）；`flake8` **0 警告**；`python tools/generate_project_map.py --check` **0 漂移**；`git diff --check` **0 告警**；`git diff -- schemas/agent_cli_aipro_v1.schema.json` **为空**。
+- **双 `r8` 分发包（均经空目录解包、205/205 文件双向 `SHA256SUMS.txt` 校验、`run_prod_smoke.ps1` 必测 19/19 PASS / 0 FAIL / 可选 4 SKIP，临时目录 `.runtime/verify-r8` 已清空）**：
+  - 内部生产包（**仅限授权终端**）：`dist/aipro-prod-test/vse-aipro-deploy-20261202-r8.zip`（`1,135,596` B，SHA-256 `9d27ea93a5756f572e6bf1e61c53da5aff9875b99b83dced13c18234ab394c02`；3 份 `vse_core` `roster.csv` 均为 784 行；冒烟日志 `.runtime/r8-smoke-internal.txt`）；
+  - 纯脱敏联调包（可交 AI Pro 产品侧）：`dist/aipro-prod-test/vse-aipro-partner-sanitized-20261202-r8.zip`（`1,119,391` B，SHA-256 `a7364dea81d1328998b5fa15940f659c49ebb1052b5d3289dc5640f7fc746ba1`；3 份 `vse_core` `roster.csv` 均为 5 行合成种子且通过解包 `verify_sanitized_bundle`；冒烟日志 `.runtime/r8-smoke-sanitized.txt`）。
+- **前序基线参考**：`r7`（`474c7f1`）已在用户生产终端实测真实 iBOM 导出、分析与出图可用；`r6` 曾在 `test5` 完成 12 单 / 8 件成品闭环。
 
 **仍未闭环项（不得写成通过）**：
-1. **公司授权终端 `r7` 真实生产表单现场实测（`C1-4c` + 连续两天基线 + 桌面库 `p_sign_daily_long_cycle_conclusion` 只读联动）**：当前交付状态为 **`双包解压冒烟通过，生产表单待验`**；
+1. **公司授权终端 `r8` 真实 TDC 与双源生产表单实测（`C1-4d` + 零额度双击 `手操出日报.bat` 真实 8 件套验证）**：待在授权终端以 `-TestRealTdcXlsx` 与真实双源报表签收；
 2. **`C1-4b` 真实终端透明加密 `.xlsx` 阻断复测**：仍需现场真实加密样本补验 `exit 13 / protected_workbook`；
-3. **WorkPackage 宿主实机调度（`C1-5c`）与宿主不可伪造回执（`IDC_AI_HUMAN_RECEIPT_KEY`）**：需用 `vse-aipro-partner-sanitized-20261202-r7.zip` 与 AI Pro 产品侧联调；
-4. **`r8` 延期范围**（Astra 已裁决）：离线 `--departments`、TDC+iBOM 跨源多文件合并、自定义花名册覆盖、云盘重解析点原位读取、离线 EML。
+3. **WorkPackage 宿主实机调度（`C1-5c`）与宿主不可伪造回执（`IDC_AI_HUMAN_RECEIPT_KEY`）**：需用 `vse-aipro-partner-sanitized-20261202-r8.zip` 与 AI Pro 产品侧联调。
 
 **下一步优先顺序**：
-1. **公司授权终端直测 `r7` 真实表单（P0）**：解压 `vse-aipro-deploy-20261202-r7.zip` 至本地普通目录（勿放 OneDrive/云同步目录），执行 `run_prod_smoke.ps1 -TestLocalDb -VseDataRoot <VSE数据目录> -TestRealIbomXlsx <真实iBOM明文.xlsx> -RealProject "<完整项目名>" -RealUpstreamTotal <上游单数>`，随后跑 `inspect` → 人工确认 → `show --conclusions-file`（含连续两天 `--baseline-file` 对比）验证全套明文成品；
-2. **对外产品侧联调（P0）**：将 `vse-aipro-partner-sanitized-20261202-r7.zip`（含 `.sha256`）交 AI Pro 产品侧完成 WorkPackage 宿主实机调度与人机回执密钥联调；
-3. **合入准备（P1）**：现场补齐 `C1-4b` 与 `C1-4c` 实测后，跑仓库全量回归再整理合入主干。
+1. **公司授权终端直测 `r8`（P0）**：解压 `vse-aipro-deploy-20261202-r8.zip` 至本地普通目录（勿放 OneDrive/云同步目录），执行 `run_prod_smoke.ps1 -TestRealIbomXlsx <真实iBOM.xlsx> -TestRealTdcXlsx <真实TDC.xlsx> -RealProject "<完整项目名>"`，并双击根目录 `手操出日报.bat` 验证零额度单/双源 8 件套出报（含 3 张高清中文 PNG）与外置花名册/规则编辑；
+2. **对外产品侧联调（P0）**：将 `vse-aipro-partner-sanitized-20261202-r8.zip`（含 `.sha256`）交 AI Pro 产品侧完成 WorkPackage 宿主实机调度与人机回执密钥联调；
+3. **合入准备（P1）**：现场补齐 `C1-4b` 与 `C1-4d` 实测后，整理合入主干。
 
 ---
 

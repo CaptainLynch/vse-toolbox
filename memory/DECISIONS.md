@@ -5,6 +5,17 @@ delete. Per-plan rulings stay in their SDD ledger (`.superpowers/sdd/…`, local
 and get promoted here once they prove durable. Newest first. Keep entries
 short: decision, why, cost if violated, source pointer.
 
+## 2026-12-02 — IDC AI Pro r8 双源离线合并、桌面外配置维护与零额度本地手操工具裁决（Astra 定案）
+
+- **决定 A（v1 零改动 + v2 显式协议隔离）**：`schemas/agent_cli_aipro_v1.schema.json` 严禁修改；双源合并、外置只读配置与严格 8 件套出图门禁全部走 `schemas/agent_cli_aipro_v2.schema.json`（须显式传 `--response-schema 2.0`）。单源旧路径与 r6/r7 台账完全向后兼容。
+- **决定 B（双源严格冲突门禁，宁阻断不猜测）**：同项目 TDC + iBOM 离线合并（含 `--tdc-project` 异名映射与对称双基线）先按项目独立隔离再投影合并，四槽共享 15 MiB / 5,000 行预算；同日重叠单做全量 9 类指纹核验（含丢弃侧同单多行与原始行数字状态码扫描），一致时保留 iBOM 整单，任一冲突在 `show` 返回 `13 / dual_source_conflict` 整批零落盘。
+- **决定 C（外置配置读写严格分离）**：Agent 侧 `vse_run.mjs` 永远只能以 `--config-dir` 只读加载外置花名册、长周期规则与历史决策预填，严禁暴露任何写配置命令（`config-op` 被入口白名单拒绝），且历史决策永不自动绕过人工长周期复核门禁；编辑/导入/导出（UTF-8 CSV / GBK CSV / UTF-16 TSV）/ 5 份备份恢复仅由本地手操工具在锁内重验预览摘要后原子提交。
+- **决定 D（保留唯一零额度本地手操工具且严守全套 8 件高清出图）**：在分发包根目录提供 `tools/aipro/vse_local.mjs` + `tools/aipro/手操出日报.bat`，复用 IDC AI Pro 受管 Node/Python 与内嵌 `vse_core`（0 LLM/Agent 调用、无需安装桌面 VSE-Toolbox），且通过 `--require-full-bundle` 强制产出 3 张高清中文 PNG + 3 张 SVG + 全量 MD + 700 字 `remind.txt` 共 8 件明文成品（缺图即 `13 / rich_png_unavailable` 零落盘），保证 AI-pro 额度耗尽或断网时同事仍能稳定手操出全套带图日报。
+- **决定 E（两层诚实签收口径与升级防泄漏扫描）**：`verify_sanitized_bundle()` 覆盖 784 行花名册、`.bat`、GBK 文本与 XLSX 内部 XML，双包一律禁止包含 `settings.json` / `confirmed.json` / `decisions/` / `backups/` 等运行态文件；对外交付口径严格区分「双包解包冒烟通过 + r7 真实 iBOM 已验」与「r8 真实 TDC 及双源待公司授权终端签收」。
+- **为什么**：一线同事大多未安装桌面版 VSE-Toolbox，需在 AI-pro 内兼顾新旧两套系统（iBOM + TDC）过渡期合并出报、减少 Agent 改花名册/规则的 token 消耗，并在 Agent 额度耗尽时具备零额度本地出全套高清图日报的兜底能力。
+- **违反代价**：重叠单口径静默错算、Agent 误改或绕过长周期人工复核、额度用尽后无法出带图日报，或把含真实人员配置的运行态文件误打包外发。
+- **来源**：Codex Astra `r8` 联合评审与实施方案复核（2026-12-02）、`1d0f49f` 源码提交与 511 passed / 双包 205 文件解包冒烟证据。
+
 ## 2026-12-02 — IDC AI Pro r7 真实生产表单直测架构裁决（Astra 4-Wave 定案）
 
 - **决定 A（离线 EML 边界保持不变）**：离线单文件模式下 `--eml` 继续 fail-closed 返回 `13 / manual_eml_unavailable`，不在 `r7` 开放离线发信稿。

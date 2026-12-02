@@ -1,5 +1,12 @@
 # Recovery Notes
 
+## 2026-12-02 — IDC AI Pro r8 双源合并、外置配置与零额度手操工具实测边界
+
+- **v2 协议隔离与防静默降级**：双源参数（`--tdc-*`）、外置配置（`--config-dir`）与严格八件出图门禁（`--require-full-bundle`）一律要求显式 `--response-schema 2.0`；未传时在读取任何文件前即以 v1 `21 / invalid_arguments` + stderr `IDC_INPUT_ERROR: response_schema_required` 阻断，确保 `schemas/agent_cli_aipro_v1.schema.json` 契约零破坏。
+- **严格 8 件套高清 PNG 门禁与开发机 Pillow 站点路径**：`vse_local.mjs` 默认启用 `--require-full-bundle`，任何 1 张高清中文 PNG 缺失（缺 Pillow、缺中文字体或渲染失败）即 fail-closed 返回 `13 / rich_png_unavailable` 且成品目录零落地；在开发机（Pillow 位于 user-site）运行解包 `run_prod_smoke.ps1` 时，由于 `vse_runtime.mjs` 以 `python -B -P` + `PYTHONNOUSERSITE=1` 隔离运行，仍须通过 `IDC_AI_EXTRA_SITE_PACKAGES` 传入 Pillow 所在 `site-packages`。
+- **零额度手操工具输出目录隔离与冒烟落盘位置**：`vse_local.mjs` 拒绝将输出目录或配置目录放到解压程序包目录内（防止升级删包误删用户配置/日报），因此 `run_prod_smoke.ps1` 已将冒烟验收产物写至解压目录旁的 `<目录名>.prod-smoke-out`；本地验收脚本结束后务必连同该兄弟目录一起清理（置于同一验证父目录如 `.runtime/verify-r8/` 下统一销毁最稳妥）。
+- **分发包中 3 份花名册种子的实际文件名**：每个部署包内嵌 3 份 `vse_core`（根目录、Skill 内、WorkPackage 内），花名册种子文件名为 `plugins/sign_daily/seeds/roster.csv`（非 `.json`），内部生产包各 784 行、纯脱敏联调包各 5 行合成种子。
+
 ## 2026-12-02 — IDC AI Pro r7 真实生产表单链路审计根因与测试陷阱
 
 - **桌面端长周期结论表名为单数**：`plugins/sign_daily/service.py:82` 建表名为 `p_sign_daily_long_cycle_conclusion`（单数）；`r6` 时 `db_read.py` / `aipro.py` 误写为复数 `p_sign_daily_long_cycle_conclusions`，导致显式传 `--data-root` 读真实 VSE 库时静默查空。`r7` 已改为单数表名并严格校验 `include` 仅接受整数 `0`/`1`（非法值 fail-closed 返回 `20 / db_unavailable`），而人工确认 JSON 文件的 `kind` 契约仍保留复数 `"sign_daily_long_cycle_conclusions"`。
