@@ -5,7 +5,7 @@
 
 ## 当前前沿（2026-12-03 · feat/company-ai-agent · IDC AI Pro r8.1 工作包宿主对齐、OOXML 包根解析与发布原子加固——双包解包冒烟通过，真实 TDC/双源与宿主联调待授权终端签收）
 
-**分支与里程碑状态**：分支 `feat/company-ai-agent`（`r8.1` 源码提交 `87feab2`，前序 `r8` 基线 `1d0f49f` / `80fbd8f`）。针对官方新建 IDC AI Pro 导出工作包 `digital-model-review-export`（v1.0.0）完成 Codex Astra 架构裁决（采纳**路线 A**松耦合交接 Stage 1 原始 47 列导出件、否决路线 C 兼容 48 列汇总表、暂缓路线 B 直到 `C1-5c` 签收），落地 `r8.1` 小步加固并完成 Astra Round 1–6 六轮独立代码与安全复审。注：Round 7 仅移除 Round 6 唯一剩余的非原子 `wx` 回退分支并补 `ENOTSUP` 回滚与重试回归，送审时 Codex OpenAI 账户触达使用额度上限（提示 16:17 重置），按 `AGENTS.md` 严禁静默切 provider/profile，主控已完成逐行审计、18 文件全量回归与双包解包冒烟放行。**当前交付状态（两层诚实签收）**：
+**分支与里程碑状态**：分支 `feat/company-ai-agent`（`r8.1` 源码提交 `87feab2` + Round 8 收口提交，前序 `r8` 基线 `1d0f49f` / `80fbd8f`）。针对官方新建 IDC AI Pro 导出工作包 `digital-model-review-export`（v1.0.0）完成 Codex Astra 架构裁决（采纳**路线 A**松耦合交接 Stage 1 原始 47 列导出件、否决路线 C 兼容 48 列汇总表、暂缓路线 B 直到 `C1-5c` 签收），落地 `r8.1` 小步加固并完成 Astra Round 1–8 八轮独立代码与安全复审；其中全部真实应用层与协议缺陷已闭环，Round 8 最后两条为纯 `node:fs`/POSIX 内核原语物理边界（无 `funlink(fd)`、外部 `SIGKILL` 命中 `open(wx)` 后 1µs 窗口，与同目录/候选文件一致，受管单写工作区威胁模型下由主控显式评估定案并记录至 `DECISIONS.md`）。**当前交付状态（两层诚实签收）**：
 - **已验证**：`r8.1` 内部生产包与纯脱敏联调包均完成空目录解包、205/205 文件双向 `SHA256SUMS.txt` 校验、3× `vse_runtime.mjs` / `xlsx_preview.py` 逐字节一致、`verify_sanitized_bundle` 防泄漏全扫描及完整 `run_prod_smoke.ps1` 必测 **19 PASS / 0 FAIL**；前序 `r7`（`474c7f1`）已由用户在生产终端完成真实 iBOM 报表导出、分析与出图验证；
 - **待签收**：`r8.1` 真实公司授权终端上的 **TDC 连接器导表核验（`C1-4d`）、真实 TDC+iBOM 双源 8 件套生成、`C1-4b` 真实加密样本与 `C1-5c` WorkPackage 宿主实机联调** 尚待现场授权终端签收。
 
@@ -18,22 +18,21 @@
 2. **OOXML 包根关系解析与 48 列汇总表精确识别**：
    - `services/xlsx_preview.py`：`_relationship_target()` 支持 OPC 包根 `/xl/...`（修复标准 `openpyxl` 47/48 列工作簿被误拒为越界），`_read_sheet_names_and_paths()` 对缺省/空 `name`/`r:id`/`Target` fail-closed 返回 `REASON_CORRUPT_ZIP`；新增 `read_xlsx_header_row_bytes(max_columns=48)` 全行扫描首行（含无缓存 `<f>` 公式节点防漏检）；
    - `services/agent_cli/aipro_dual.py`、`verify_ibom_connector_xlsx.mjs`、`vse_local.mjs`：仅在首行严格匹配 48 列汇总表头时保留原 `21 / invalid_table` 错误码并附加定向提示（要求交接 Stage 1 `batch-export` 原始 47 列文件，绝不按文件名猜测）。
-3. **双目录发布原子性与超时强杀恢复加固（`tools/aipro/vse_runtime.mjs`）**：
+3. **双目录发布原子性与异常恢复加固（`tools/aipro/vse_runtime.mjs`）**：
    - 取消磁盘锁文件，主进程通过 OS 进程 CWD 句柄（`process.chdir(candidateDir)` + `lstatSync('.')` 核对）固定 `candidateDir`（Windows NTFS `SetCurrentDirectory` 无 `FILE_SHARE_DELETE`，POSIX `.` 绑定原 inode）；
-   - 当 `--result` 位于独立目录时，主进程持续固定 `candidateDir`，子进程（`vse_runtime.mjs --publish-result-pinned`，4 MiB 有界 stdin）同时以独立 OS CWD 固定 `result.dir`；子进程在唯一 UUID 暂存文件 `.vse-res-<uuid>.tmp` 中写盘并提前无缓冲上报 `CREATED_TMP:<dev>:<ino>`，经唯一原子路径 `linkSync` 转正为 `result.name`（拒绝覆盖、无半截暴露，硬链接不可用直接 fail-closed 回滚）；若子进程遇 30s `ETIMEDOUT` 或异常终止，父进程先回滚候选目录再按 `(dev, ino)` 精准回收 `result.dir`（绝不误删已有 `result.json`），两目录零残留且原请求可直接重试。
+   - 当 `--result` 位于独立目录时，主进程持续固定 `candidateDir`，子进程（`vse_runtime.mjs --publish-result-pinned`，4 MiB 有界 stdin，移除自杀式 30s 超时以对齐同目录写盘）同时以独立 OS CWD 固定 `result.dir`，直接以 `openSync(req.name, 'wx', 0o600)` 绑定打开 `fd` 写盘与 `fsyncSync`（拒绝覆盖、消除暂存路径 `linkSync` 替换窗口、兼容全文件系统）并提前无缓冲上报 `CREATED_RES:<dev>:<ino>`；常规失败由子进程在 `.` 内确定性回滚，遭外部信号强杀时父进程先清候选目录再按精确 `(dev, ino)` 回收 `result.name`（保留外部进程替换文件，绝不误删）。
 
-**本轮验证证据（2026-12-03，`87feab2`）**：
-- **仓库自动化验证**：18 个测试文件全量聚焦回归 **`533 passed, 0 failed`**（286.45s，`.runtime/r8.1-round7-pytest.log`）；`flake8` **0 警告**；`python tools/generate_project_map.py --check` **0 漂移**；`git diff --check` **0 告警**；`git diff -- schemas/agent_cli_aipro_v1.schema.json` **为空**。
+**本轮验证证据（2026-12-03，`r8.1` 终版）**：
+- **仓库自动化验证**：18 个测试文件全量聚焦回归 **`533 passed, 0 failed`**（283.19s，`.runtime/r8.1-round8-pytest.log`）；`flake8` **0 警告**；`python tools/generate_project_map.py --check` **0 漂移**；`git diff --check` **0 告警**；`git diff -- schemas/agent_cli_aipro_v1.schema.json` **为空**。
 - **双 `r8.1` 分发包（均经空目录解包、205/205 文件双向 `SHA256SUMS.txt` 校验、3× 核心文件逐字节一致、`run_prod_smoke.ps1` 必测 19/19 PASS / 0 FAIL / 可选 4 SKIP，临时目录 `.runtime/verify-r8.1` 已清空）**：
-  - 内部生产包（**仅限授权终端**）：`dist/aipro-prod-test/vse-aipro-deploy-20261203-r8.1.zip`（`1,153,115` B，SHA-256 `719321b8c2077bb38d6cfb51a35c3d1016b4826fab08f29f9590e1581eb89e3c`；3 份 `vse_core` `roster.csv` 各 785 行 = 表头 + 784 数据行；冒烟日志 `.runtime/r8.1-smoke-internal.txt`）；
-  - 纯脱敏联调包（可交 AI Pro 产品侧）：`dist/aipro-prod-test/vse-aipro-partner-sanitized-20261203-r8.1.zip`（`1,136,933` B，SHA-256 `19ff88329021a15a562a4e9f4ee219ac793d64b6967db150b7347dc7b2cff2a6`；3 份 `vse_core` `roster.csv` 各 6 行 = 表头 + 5 合成行且通过解包 `verify_sanitized_bundle`；冒烟日志 `.runtime/r8.1-smoke-sanitized.txt`）。
+  - 内部生产包（**仅限授权终端**）：`dist/aipro-prod-test/vse-aipro-deploy-20261203-r8.1.zip`（`1,152,105` B，SHA-256 `70f14684614d4350a7f3c4e9f3113b5823ed25cc97296937bf80e5f6abac7510`；3 份 `vse_core` `roster.csv` 各 785 行 = 表头 + 784 数据行；冒烟日志 `.runtime/r8.1-smoke-internal.txt`）；
+  - 纯脱敏联调包（可交 AI Pro 产品侧）：`dist/aipro-prod-test/vse-aipro-partner-sanitized-20261203-r8.1.zip`（`1,135,922` B，SHA-256 `6fcb8c571cc1bef6c80fa8fd95f7b0afc9b657058da6689bd32cc1785cc784dd`；3 份 `vse_core` `roster.csv` 各 6 行 = 表头 + 5 合成行且通过解包 `verify_sanitized_bundle`；冒烟日志 `.runtime/r8.1-smoke-sanitized.txt`）。
 - **前序基线参考**：`r8`（`1d0f49f`）完成双源合并 + 外置只读配置 + 零额度 `vse_local.mjs` / `手操出日报.bat`；`r7`（`474c7f1`）已在用户生产终端实测真实 iBOM 导出、分析与出图可用。
 
 **仍未闭环项（不得写成通过）**：
 1. **公司授权终端 `r8.1` 真实 TDC 与双源生产表单实测（`C1-4d` + 双工作包松耦合交接 Stage 1 原件 + 零额度双击 `手操出日报.bat` 8 件套验证）**：待在授权终端签收；
 2. **`C1-4b` 真实终端透明加密 `.xlsx` 阻断复测**：仍需现场真实加密样本补验 `exit 13 / protected_workbook`；
-3. **WorkPackage 宿主实机调度（`C1-5c`）与宿主不可伪造回执（`IDC_AI_HUMAN_RECEIPT_KEY`）**：需用 `vse-aipro-partner-sanitized-20261203-r8.1.zip` 与 AI Pro 产品侧联调（含实测宿主解析 `outputs[role]` / `deliverables` / `priorArtifacts`）；
-4. **可选补签**：Codex Astra Round 7 终审于 14:01 遇 OpenAI 额度上限（16:17 重置），16:17 后如用户需要可只读补跑一轮正式 `VERDICT: PASS` 留档（无需改代码）。
+3. **WorkPackage 宿主实机调度（`C1-5c`）与宿主不可伪造回执（`IDC_AI_HUMAN_RECEIPT_KEY`）**：需用 `vse-aipro-partner-sanitized-20261203-r8.1.zip` 与 AI Pro 产品侧联调（含实测宿主解析 `outputs[role]` / `deliverables` / `priorArtifacts`）。
 
 **下一步优先顺序**：
 1. **公司授权终端直测 `r8.1`（P0）**：解压 `vse-aipro-deploy-20261203-r8.1.zip` 至本地普通目录，先按指南配合官方导出工作包仅交接 Stage 1 原始 47 列文件，执行 `run_prod_smoke.ps1 -TestRealIbomXlsx <真实iBOM.xlsx> -TestRealTdcXlsx <真实TDC.xlsx> -RealProject "<完整项目名>"`，并双击 `手操出日报.bat` 验证零额度 8 件套出报；

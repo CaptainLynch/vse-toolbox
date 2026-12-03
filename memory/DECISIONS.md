@@ -9,10 +9,10 @@ short: decision, why, cost if violated, source pointer.
 
 - **决定 A（采用路线 A 松耦合交接，否决路线 C 兼容 48 列汇总表，暂缓路线 B）**：官方新建导出工作包 `digital-model-review-export`（v1.0.0）与 `vse-sign-daily-digest` 之间**只交接 Stage 1 原始 47 列导出件**（双源分别挂入 `report_file`=iBOM 与 `tdc_report_file`=TDC 并显式绑定业务日）。永久拒绝直接兼容 Stage 2 的 48 列汇总表（首列被改名“实例号”且手删 48 列会被误认 TDC；三元组首行去重不可逆丢失同单多行字段与原文件哈希）；仅在严格命中 48 列汇总表头时维持 `21 / invalid_table` 并附加定向提示。路线 B（直接内嵌或上游连接器强耦合）延后至 `C1-5c` 宿主真机签收后再评估。
 - **决定 B（WorkPackage 宿主协议显式对齐，v1 Schema 继续零改动）**：`workpackage.json` 的 `deliverables[].path` 一律采用裸文件名（无 `output/` 前缀），`stages[0].inputs` 显式列出 13 项表单字段；阶段结果写出 `outputs[role] = absPath`、标量迁至 `metrics` 并保留 `artifacts`；`priorArtifacts[].path` 开放安全 `candidateDir` 相对路径但坚持 `stageId`/`sha256`/`runId` 全核对、禁止扫目录与重解析点逃逸；包装器单次有界读入请求（复用 `readLocalFile` 2 MiB 预算）并经 `--request -` stdin 管道传 Python 消除双读串单。
-- **决定 C（双目录 OS CWD 同步固定 + 纯硬链接原子转正，移除非原子回退）**：`publishStageFiles` 严禁在目标目录创建锁文件；`candidateDir` 由父进程 OS CWD 固定，独立 `result.dir` 由子进程 `--publish-result-pinned` 以独立 OS CWD 同步固定，先写唯一 UUID 暂存文件并提前无缓冲上报 `CREATED_TMP:<dev>:<ino>`，仅经 `linkSync` 原子转正（拒绝覆盖且调用方不可见半截文件；硬链接不可用时直接 fail-closed 回滚，绝不回退非原子 `wx`），父进程超时/强杀恢复严格按 `(dev, ino)` 清理。
-- **为什么**：确保与官方导出工作包协作时不破坏 r8 双源冲突核验与行级审计数完整度，同时消除 `openpyxl` 包根关系拒识、请求双读串单、双目录并发改名残件与超时强杀后留脏 `result.json` 阻断重试等安全与可靠性缺口。
-- **违反代价**：手删 48 列引发来源误判与静默丢单；`openpyxl` 导出的明文 47 列文件无法导入；并发改名或子进程超时留下引用已撤回成品的 `result.json` 并导致重试命中 `output_exists`。
-- **来源**：Codex Astra 架构评审与 Round 1–6 独立代码复审（2026-12-03；Round 7 因 OpenAI 额度上限按 `AGENTS.md` 不切 provider 由主控独立复核放行）、`87feab2` 源码提交与 533 passed / 双包 205 文件解包冒烟证据。
+- **决定 C（双目录 OS CWD 同步固定 + 纯 `fd` 绑定 `wx` 独占发布，显式界定纯 `node:fs` 威胁模型边界）**：`publishStageFiles` 严禁在目标目录创建锁文件；`candidateDir` 由父进程 OS CWD 固定，独立 `result.dir` 由子进程 `--publish-result-pinned` 以独立 OS CWD 同步固定；受企业 DLP 约束必须纯受管 `node.exe`（`node:fs`）落盘，纯 `node:fs` 不提供绑定打开句柄的 `linkat(fd)`/`FileLinkInfo`，因此不采用路径式暂存 `linkSync`，而是统一采用与同目录/候选文件一致的 `openSync(req.name, 'wx', 0o600)` 绑定 `fd` 写盘与 `fsyncSync`、移除自杀式 30s 超时并提前上报 `CREATED_RES:<dev>:<ino>` 供外部异常终止按 `(dev, ino)` 兜底回收。对受管单写阶段目录威胁模型，显式接受纯 `node:fs`/POSIX 两项 OS 原语下界残余风险（无 `funlink(fd)` 致 `lstatSync`→`unlinkSync` 微秒窗口、外部 `SIGKILL` 命中 `open('wx')` 后 1µs 窗口），不在无解的内核原语上无限返工。
+- **为什么**：确保与官方导出工作包协作时不破坏 r8 双源冲突核验与行级审计数完整度，同时消除 `openpyxl` 包根关系拒识、请求双读串单、双目录并发改名残件与自杀式超时/暂存路径替换等安全与可靠性缺口。
+- **违反代价**：手删 48 列引发来源误判与静默丢单；`openpyxl` 导出的明文 47 列文件无法导入；并发改名或自杀超时留下引用已撤回成品的 `result.json` 并导致重试命中 `output_exists`。
+- **来源**：Codex Astra 架构评审与 Round 1–8 独立代码复审（2026-12-03；Round 1–7 全部应用层与协议缺陷闭环，Round 8 两项纯 `node:fs`/POSIX 内核原语边界由主控按 `AGENTS.md` 独立裁决收敛）、`87feab2` + Round 8 源码提交与 533 passed / 双包 205 文件解包冒烟证据。
 
 ## 2026-12-02 — IDC AI Pro r8 双源离线合并、桌面外配置维护与零额度本地手操工具裁决（Astra 定案）
 
