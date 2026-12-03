@@ -45,7 +45,7 @@ if (!existsSync(wpPath)) {
   const stages = Array.isArray(wp.stages) ? wp.stages : [];
   const stageById = new Map();
   const seenStageIds = new Set();
-  const declaredOutputRoles = new Set();
+  const declaredOutputRoles = new Map();
 
   for (const [i, st] of stages.entries()) {
     if (!st.id) {
@@ -88,6 +88,9 @@ if (!existsSync(wpPath)) {
       errors.push(`stage ${st.id}: executor.tool=${ex.tool} 不是已知类型`);
     }
 
+    if (i === 0 && inputIds.size > 0 && (!Array.isArray(st.inputs) || !st.inputs.length)) {
+      errors.push(`stage ${st.id}: 首阶段必须显式声明消费的顶层 inputs`);
+    }
     for (const role of st.inputs || []) {
       if (!declaredOutputRoles.has(role) && !inputIds.has(role)) {
         errors.push(`stage ${st.id}: inputs 引用了未声明的角色 ${role}`);
@@ -101,7 +104,7 @@ if (!existsSync(wpPath)) {
       if (declaredOutputRoles.has(out.role)) {
         errors.push(`stage ${st.id}: output role 重复声明 ${out.role}`);
       }
-      declaredOutputRoles.add(out.role);
+      declaredOutputRoles.set(out.role, out.fileName);
     }
   }
 
@@ -128,9 +131,16 @@ if (!existsSync(wpPath)) {
     if (!d.role) { errors.push(`deliverables[${i}] 缺 role`); continue; }
     if (deliverableRoles.has(d.role)) errors.push(`deliverables role 重复：${d.role}`);
     deliverableRoles.add(d.role);
-    if (!declaredOutputRoles.has(d.role)) errors.push(`deliverables[${d.role}] 在任何 stage.outputs 里都没声明`);
-    if (d.fileName && d.path && !d.path.endsWith(d.fileName)) {
-      warns.push(`deliverables[${d.role}] path 与 fileName 不一致：${d.path}`);
+    if (!declaredOutputRoles.has(d.role)) {
+      errors.push(`deliverables[${d.role}] 在任何 stage.outputs 里都没声明`);
+    } else {
+      const stageFile = declaredOutputRoles.get(d.role);
+      if (d.fileName !== stageFile) {
+        errors.push(`deliverables[${d.role}] fileName=${d.fileName} 与阶段产出 ${stageFile} 不一致`);
+      }
+      if (d.path !== stageFile) {
+        errors.push(`deliverables[${d.role}] path=${d.path} 必须与 candidateDir 根目录相对文件名 ${stageFile} 一致`);
+      }
     }
   }
 

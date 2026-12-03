@@ -15,8 +15,13 @@ from services.tdc_official_rows import (
     OfficialWorkbookError,
     official_rows_from_matrix,
     read_official_tdc_matrix_from_bytes,
+    variant_file_headers,
 )
-from services.xlsx_preview import REASON_ENCRYPTED_CONTAINER
+from services.xlsx_preview import (
+    REASON_ENCRYPTED_CONTAINER,
+    XLSXPreviewError,
+    read_xlsx_header_row_bytes,
+)
 
 from .aipro_settings import canonical_sha256, load_config, valid_config_meta
 from .contract import BUDGETS, Failure, invalid, sign_project_display
@@ -30,6 +35,46 @@ _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)", re.ASCII)
 _DATE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(.*)", re.ASCII)
 _CENT = Decimal("0.01")
 _COUNT_COLUMNS = ("应签人数", "已签人数", "未签人数")
+MERGED_SUMMARY_EXTRA_COLUMN = "来源系统"
+MERGED_SUMMARY_HINT = (
+    "检测到 48 列合并汇总表（末列为「来源系统」）；"
+    "请改选 batch-export 阶段产出的原始 47 列导出件。"
+)
+
+
+def is_merged_summary_header(header_row) -> bool:
+    """Return True only for exact 47-col TDC/iBOM headers plus 48th column '来源系统'."""
+    if not isinstance(header_row, (list, tuple)):
+        return False
+    trimmed = list(header_row)
+    while trimmed and (trimmed[-1] is None or trimmed[-1] == ""):
+        trimmed.pop()
+    if len(trimmed) != 48 or not all(isinstance(cell, str) for cell in trimmed):
+        return False
+    if trimmed[47] != MERGED_SUMMARY_EXTRA_COLUMN:
+        return False
+    return trimmed[:47] in (
+        variant_file_headers("data_model", "tdc"),
+        variant_file_headers("data_model", "ibom"),
+    )
+
+
+def detect_merged_summary_workbook(raw: bytes, suffix: str) -> bool:
+    """Inspect only the header row to recognize a Stage 2 48-col summary workbook."""
+    text = suffix == ".txt"
+    if text:
+        if not raw.startswith((codecs.BOM_UTF8, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return False
+        try:
+            matrix, _ = read_official_tdc_matrix_from_bytes(raw, max_rows=1, text=True)
+        except OfficialWorkbookError:
+            return False
+        return bool(matrix) and is_merged_summary_header(matrix[0])
+    try:
+        header, has_extra_nonblank = read_xlsx_header_row_bytes(raw, max_columns=48)
+    except XLSXPreviewError:
+        return False
+    return (not has_extra_nonblank) and is_merged_summary_header(header)
 
 
 def parse_export(raw, suffix, max_rows):

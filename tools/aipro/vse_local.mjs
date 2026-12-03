@@ -52,6 +52,7 @@ const MESSAGES = {
   empty_pyout: '成品清单或内容校验失败。',
   input_unavailable: '无法读取所选的导出件。',
   invalid_arguments: '参数有误。可用命令为 menu、report、verify、config。',
+  invalid_table: '文件表头不符合官方 47 列模板，请确认未增删改列。',
   long_cycle_review: '存在待复核零件，请提交本次绑定的 --conclusions-file，或使用菜单人工确认。',
   managed_python_missing: '找不到 IDC AI Pro 受管 Python。',
   output_exists: '目标已存在，请选择新的路径。',
@@ -62,11 +63,12 @@ const MESSAGES = {
 };
 
 class LocalError extends Error {
-  constructor(code, exitCode = 21, reply = null) {
+  constructor(code, exitCode = 21, reply = null, hintMessage = null) {
     super(code);
     this.code = code;
     this.exitCode = exitCode;
     this.reply = reply;
+    this.hintMessage = hintMessage;
   }
 }
 
@@ -359,13 +361,44 @@ function saveLedger(config, binding, previous, items, data, decisions, confirmed
   });
 }
 
+function detectMergedSummaryHint(run, names) {
+  const staged = [...names.values()].map(name => path.join(run.resolved, name));
+  if (!staged.length) return null;
+  const script = `
+import json, sys
+from pathlib import Path
+from services.agent_cli.aipro_dual import MERGED_SUMMARY_HINT, detect_merged_summary_workbook
+from services.agent_cli.paths import check_local, read_file
+for item in json.load(sys.stdin):
+    path = Path(item)
+    try:
+        raw = read_file(check_local(path), 15 * 1024 * 1024)
+        if detect_merged_summary_workbook(raw, path.suffix.lower()):
+            print(MERGED_SUMMARY_HINT)
+            break
+    except Exception:
+        continue
+`;
+  try {
+    const child = python(['-c', script], Buffer.from(JSON.stringify(staged)));
+    if (child.status === 0) {
+      const hint = child.stdout.toString('utf-8').trim();
+      return hint || null;
+    }
+  } catch {
+    /* keep standard invalid_table message */
+  }
+  return null;
+}
+
 async function report(options, { ask, initialConfig } = {}) {
   if (!ask) requireFlags(options, 'project');
   const inputs = reportPaths(options);
   if (initialConfig) protectPath(inputs.out, [initialConfig]);
   const { handle, info: run } = newRun();
+  let names = null;
   try {
-    const names = copyInputs(run, inputs.slots);
+    names = copyInputs(run, inputs.slots);
     if (ask) {
       options.project = await chooseProject(run, names.get('input-file'), options['business-date'],
         names.has('tdc-input-file') ? 'iBOM' : null, ask);
@@ -441,6 +474,11 @@ async function report(options, { ask, initialConfig } = {}) {
       jsonLine(reply);
     }
     return 0;
+  } catch (err) {
+    if (err instanceof LocalError && err.code === 'invalid_table' && names && !err.hintMessage) {
+      err.hintMessage = detectMergedSummaryHint(run, names);
+    }
+    throw err;
   } finally {
     cleanupPrivateTempDir(handle);
   }
@@ -661,7 +699,7 @@ try {
   const blocked = ['long_cycle_review', 'input_budget_exceeded', 'config_budget_exceeded'].includes(code);
   const exit = err?.exitCode ?? (blocked ? 13 : ['empty_pyout', 'publish_failed', 'unexpected_error'].includes(code) ? 70 : 21);
   const status = exit === 13 ? 'blocked' : exit === 70 ? 'internal_error' : 'invalid_request';
-  process.stderr.write(`${MESSAGES[code] ?? '操作失败。'} [${code}]\n`);
+  process.stderr.write(`${err?.hintMessage ?? MESSAGES[code] ?? '操作失败。'} [${code}]\n`);
   if (!['menu', undefined].includes(process.argv[2])) {
     jsonLine(err.reply ?? { status, error: { code, retryable: false } });
   }

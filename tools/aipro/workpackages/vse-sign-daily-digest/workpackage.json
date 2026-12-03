@@ -120,6 +120,21 @@
       "id": "extract-sign",
       "name": "① 确定性指标计算与出图（脚本）",
       "goal": "通过内嵌 VSE 业务内核完成 47 列契约门禁、花名册科室归属、长周期与状态门禁检查，输出 sign_report.json 与三张 SVG 图表。",
+      "inputs": [
+        "report_file",
+        "baseline_file",
+        "tdc_report_file",
+        "tdc_baseline_file",
+        "tdc_project",
+        "config_dir",
+        "conclusions_file",
+        "project",
+        "business_date",
+        "baseline_date",
+        "data_source_mode",
+        "data_root",
+        "remind_limit_chars"
+      ],
       "executor": {
         "tool": "script",
         "entrypoint": "scripts/extract_sign_run.mjs"
@@ -164,12 +179,12 @@
     }
   ],
   "deliverables": [
-    { "role": "summary_md", "label": "3D单签署进展汇总(Markdown)", "fileName": "3D单签署进展汇总.md", "path": "output/3D单签署进展汇总.md", "mimeType": "text/markdown" },
-    { "role": "remind_txt", "label": "弹窗提醒文本", "fileName": "remind.txt", "path": "output/remind.txt", "mimeType": "text/plain" },
-    { "role": "chart_external", "label": "图1 外区域会签未签单情况", "fileName": "external.svg", "path": "output/external.svg", "mimeType": "image/svg+xml" },
-    { "role": "chart_sections", "label": "图2 内部科室会签未签单情况", "fileName": "sections.svg", "path": "output/sections.svg", "mimeType": "image/svg+xml" },
-    { "role": "chart_approval", "label": "图3 审批未签单情况", "fileName": "approval.svg", "path": "output/approval.svg", "mimeType": "image/svg+xml" },
-    { "role": "sign_report", "label": "确定性签署日报台账(留痕)", "fileName": "sign_report.json", "path": "output/sign_report.json", "mimeType": "application/json" },
-    { "role": "nudge_plan_verified", "label": "已核验催办口径", "fileName": "nudge_plan_verified.json", "path": "output/nudge_plan_verified.json", "mimeType": "application/json" }
+    { "role": "summary_md", "label": "3D单签署进展汇总(Markdown)", "fileName": "3D单签署进展汇总.md", "path": "3D单签署进展汇总.md", "mimeType": "text/markdown" },
+    { "role": "remind_txt", "label": "弹窗提醒文本", "fileName": "remind.txt", "path": "remind.txt", "mimeType": "text/plain" },
+    { "role": "chart_external", "label": "图1 外区域会签未签单情况", "fileName": "external.svg", "path": "external.svg", "mimeType": "image/svg+xml" },
+    { "role": "chart_sections", "label": "图2 内部科室会签未签单情况", "fileName": "sections.svg", "path": "sections.svg", "mimeType": "image/svg+xml" },
+    { "role": "chart_approval", "label": "图3 审批未签单情况", "fileName": "approval.svg", "path": "approval.svg", "mimeType": "image/svg+xml" },
+    { "role": "sign_report", "label": "确定性签署日报台账(留痕)", "fileName": "sign_report.json", "path": "sign_report.json", "mimeType": "application/json" },
+    { "role": "nudge_plan_verified", "label": "已核验催办口径", "fileName": "nudge_plan_verified.json", "path": "nudge_plan_verified.json", "mimeType": "application/json" }
   ]
 }

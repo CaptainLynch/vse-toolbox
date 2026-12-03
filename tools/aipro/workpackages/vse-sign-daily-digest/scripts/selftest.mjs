@@ -89,6 +89,38 @@ function runStage(label, wrapper, reqObj) {
   return { ok, resPath };
 }
 
+function verifyStageResult(label, resPath, expectedRoleFiles) {
+  const doc = JSON.parse(readFileSync(resPath, 'utf-8'));
+  if (!doc || typeof doc !== 'object' || !doc.outputs || typeof doc.outputs !== 'object' || Array.isArray(doc.outputs)) {
+    console.error(`[${label}] result.outputs 缺失或非法`);
+    return false;
+  }
+  if (!doc.metrics || typeof doc.metrics !== 'object' || Array.isArray(doc.metrics)) {
+    console.error(`[${label}] result.metrics 缺失或非法`);
+    return false;
+  }
+  const outputKeys = Object.keys(doc.outputs);
+  if (outputKeys.length !== expectedRoleFiles.length) {
+    console.error(`[${label}] result.outputs 角色数量不符：${outputKeys.length}`);
+    return false;
+  }
+  const byRole = new Map((doc.artifacts || []).map((a) => [a.role, a]));
+  for (const [role, fileName] of expectedRoleFiles) {
+    const absPath = doc.outputs[role];
+    const expectedPath = path.join(outDir, fileName);
+    if (absPath !== expectedPath || !path.isAbsolute(absPath) || !existsSync(absPath)) {
+      console.error(`[${label}] result.outputs[${role}] 路径不符或不存在：${absPath}`);
+      return false;
+    }
+    const art = byRole.get(role);
+    if (!art || art.path !== fileName || !/^[a-f0-9]{64}$/.test(String(art.sha256 || ''))) {
+      console.error(`[${label}] result.artifacts[${role}] 缺少相对路径或哈希`);
+      return false;
+    }
+  }
+  return true;
+}
+
 function runAll() {
   const stage1 = runStage('extract', 'extract_sign_run.mjs', {
     runId,
@@ -97,6 +129,12 @@ function runAll() {
     inputSnapshots: snapshots,
   });
   if (!stage1.ok) return 1;
+  if (!verifyStageResult('extract', stage1.resPath, [
+    ['sign_report', 'sign_report.json'],
+    ['chart_external', 'external.svg'],
+    ['chart_sections', 'sections.svg'],
+    ['chart_approval', 'approval.svg'],
+  ])) return 1;
 
   const signPath = path.join(outDir, 'sign_report.json');
   if (!existsSync(signPath)) {
@@ -132,6 +170,11 @@ function runAll() {
     priorArtifacts,
   });
   if (!stage3.ok) return 1;
+  if (!verifyStageResult('render', stage3.resPath, [
+    ['summary_md', '3D单签署进展汇总.md'],
+    ['remind_txt', 'remind.txt'],
+    ['nudge_plan_verified', 'nudge_plan_verified.json'],
+  ])) return 1;
 
   const expected = [
     ['sign_report.json', '{'],

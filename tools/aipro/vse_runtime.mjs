@@ -1,4 +1,5 @@
 // 共享受管运行时启动与安全明文落盘模块（DLP 适配，严格禁止 process.exit 跳过清理）。
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -18,10 +19,12 @@ import {
   rmSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 
 const DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])$/i;
 const PROTECTED_NAMES = new Set(['skills', '.agents', '.codex']);
@@ -443,13 +446,14 @@ function verifyFileIdentityAndDigest(owner, expectedBytes, expectedDigest) {
   }
 }
 
-function writeExclusiveVerified(dst, buf, digest, created) {
+function writeExclusiveVerified(dst, buf, digest, created, onCreated = null) {
   const fd = openSync(dst, 'wx', 0o600);
   let owner;
   try {
     const { dev, ino } = fstatSync(fd, { bigint: true });
     owner = { path: dst, dev, ino, bytes: buf.length, sha256: digest };
     created.push(owner);
+    if (onCreated) onCreated(owner);
     writeFileSync(fd, buf);
     fsyncSync(fd);
   } finally {
@@ -463,27 +467,312 @@ export function publishCandidateFiles(candidateDir, files, allowedNames) {
   return publishStageFiles(candidateDir, files, allowedNames);
 }
 
-export function commitStageOutputs(candidateDir, files, allowedNames, resPath, finalResult) {
+export function commitStageOutputs(
+  candidateDir, files, allowedNames, resPath, finalResult, expectedCandidateInfo = null,
+) {
   const buf = Buffer.from(JSON.stringify(finalResult, null, 2) + '\n', 'utf-8');
   const resultDir = assertSafeDirChain(path.dirname(resPath));
   const resultName = path.basename(resPath);
   assertSafeFileName(resultName, null);
-  return publishStageFiles(candidateDir, files, allowedNames, { dir: resultDir, name: resultName, buf });
+  return publishStageFiles(
+    candidateDir, files, allowedNames,
+    { dir: resultDir, name: resultName, buf },
+    expectedCandidateInfo,
+  );
 }
 
-function publishStageFiles(candidateDir, files, allowedNames, result) {
-  const dirInfo = assertSafeDirChain(candidateDir);
+function unlinkCreatedEntries(entries) {
+  for (const entry of [...entries].reverse()) {
+    try {
+      const current = lstatSync(entry.path, { bigint: true });
+      if (current.isFile() && sameIdentity(entry, current)) unlinkSync(entry.path);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+const TMP_RESULT_NAME_RE = /^\.vse-res-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
+const CHILD_ID_RE = /^CREATED_TMP:(\d+):(\d+)$/;
+
+function emitChildLine(line) {
+  const buf = Buffer.from(line + '\n', 'utf-8');
+  let off = 0;
+  while (off < buf.length) {
+    off += writeSync(1, buf, off, buf.length - off);
+  }
+}
+
+function parseChildResultStdout(stdoutText) {
+  let tmpId = null;
+  let ok = false;
+  let errCode = '';
+  for (const rawLine of String(stdoutText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line === 'OK') {
+      ok = true;
+      continue;
+    }
+    if (line.startsWith('ERR:')) {
+      errCode = line.slice(4).trim();
+      continue;
+    }
+    const match = CHILD_ID_RE.exec(line);
+    if (match) {
+      tmpId = { dev: BigInt(match[1]), ino: BigInt(match[2]) };
+    }
+  }
+  return { tmpId, ok, errCode };
+}
+
+function unlinkRecoveredFile(fileName, allowedIds, allowUnreported, dirInfo) {
+  const delays = [0, ...RENAME_DELAYS_MS];
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) sleepForRename(delays[i]);
+    const dotStat = lstatSync('.', { bigint: true });
+    if (!dotStat.isDirectory() || !sameIdentity(dirInfo.stat, dotStat)) return;
+    assertSameDirectory(dirInfo);
+    let current;
+    try {
+      current = lstatSync(fileName, { bigint: true });
+    } catch (err) {
+      if (isMissingEntry(err)) return;
+      throw err;
+    }
+    if (!current.isFile() || current.isSymbolicLink()) return;
+    if (allowedIds.length > 0) {
+      if (!allowedIds.some((id) => sameIdentity(id, current))) return;
+    } else if (!allowUnreported) {
+      return;
+    }
+    try {
+      unlinkSync(fileName);
+      return;
+    } catch (err) {
+      if (isMissingEntry(err)) return;
+      if (process.platform === 'win32' && WINDOWS_RENAME_LOCKS.has(err?.code) && i + 1 < delays.length) {
+        continue;
+      }
+      return;
+    }
+  }
+}
+
+function recoverFailedSeparateResult(result, recovery) {
+  if (!recovery || !result) return;
+  try {
+    process.chdir(result.dir.resolved);
+    const dotStat = lstatSync('.', { bigint: true });
+    if (!dotStat.isDirectory() || !sameIdentity(result.dir.stat, dotStat)) return;
+    assertSameDirectory(result.dir);
+    // Always remove our unique staging tmpName (matching tmpId if reported, or if killed right before CREATED_TMP).
+    unlinkRecoveredFile(
+      recovery.tmpName,
+      recovery.tmpId ? [recovery.tmpId] : [],
+      !recovery.tmpId,
+      result.dir,
+    );
+    // Remove result.name ONLY when its (dev, ino) matches our child's hard-linked staging file identity.
+    if (recovery.tmpId) {
+      unlinkRecoveredFile(result.name, [recovery.tmpId], false, result.dir);
+    }
+  } catch {
+    /* result.dir unavailable or replaced during recovery; never touch replacement directory */
+  }
+}
+
+function serializeDirInfo(info) {
+  return {
+    resolved: info.resolved,
+    real: info.real,
+    dev: String(info.stat.dev),
+    ino: String(info.stat.ino),
+  };
+}
+
+function deserializeDirInfo(raw) {
+  if (!raw || typeof raw.resolved !== 'string' || typeof raw.real !== 'string') {
+    throw codedError('unsafe_path');
+  }
+  return {
+    resolved: raw.resolved,
+    real: raw.real,
+    stat: { dev: BigInt(raw.dev), ino: BigInt(raw.ino) },
+  };
+}
+
+function readBoundedStdin(maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(65536);
+  while (true) {
+    let n;
+    try {
+      n = readSync(0, buf, 0, buf.length, null);
+    } catch (err) {
+      if (err?.code === 'EAGAIN') continue;
+      if (err?.code === 'EOF') break;
+      throw err;
+    }
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) throw codedError('publish_failed');
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function publishResultPinned(result, candidateDirInfo) {
+  const tmpName = `.vse-res-${randomUUID()}.tmp`;
+  const payload = JSON.stringify({
+    resultDir: serializeDirInfo(result.dir),
+    candidateDir: serializeDirInfo(candidateDirInfo),
+    name: result.name,
+    tmpName,
+    sha256: sha256(result.buf),
+    contentB64: result.buf.toString('base64'),
+  });
+  const proc = spawnSync(
+    process.execPath,
+    [fileURLToPath(import.meta.url), '--publish-result-pinned'],
+    {
+      cwd: result.dir.resolved,
+      input: payload,
+      encoding: 'utf-8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
+    },
+  );
+  const parsed = parseChildResultStdout(proc.stdout);
+  const recovery = { tmpName, tmpId: parsed.tmpId };
+  if (proc.error) {
+    const code = UNSAFE_DIR_ERRORS.has(proc.error.code) ? 'unsafe_path' : 'publish_failed';
+    throw Object.assign(codedError(code), { separateResultRecovery: recovery });
+  }
+  if (proc.status !== 0 || !parsed.ok) {
+    const code = parsed.errCode === 'unsafe_path' || parsed.errCode === 'EEXIST'
+      ? parsed.errCode
+      : 'publish_failed';
+    throw Object.assign(codedError(code), { separateResultRecovery: recovery });
+  }
+}
+
+function runPinnedResultPublisher() {
   const created = [];
   try {
+    const raw = readBoundedStdin(4 * 1024 * 1024).toString('utf-8');
+    const req = JSON.parse(raw);
+    const resultDir = deserializeDirInfo(req.resultDir);
+    const candidateDir = deserializeDirInfo(req.candidateDir);
+    assertSafeFileName(req.name, null);
+    assertSafeFileName(req.tmpName, null);
+    if (!TMP_RESULT_NAME_RE.test(req.tmpName)) throw codedError('unsafe_path');
+    if (typeof req.contentB64 !== 'string' || typeof req.sha256 !== 'string') {
+      throw codedError('publish_failed');
+    }
+    const buf = Buffer.from(req.contentB64, 'base64');
+    if (sha256(buf) !== req.sha256) throw codedError('publish_failed');
+
+    // Child process starts with OS CWD pinned directly on resultDir while parent stays pinned on candidateDir:
+    // - Windows NTFS: both processes hold independent SetCurrentDirectory handles (no FILE_SHARE_DELETE).
+    // - POSIX: each process stays bound to its own original directory inode ('.') across write and rollback.
+    const dotStat = lstatSync('.', { bigint: true });
+    if (!dotStat.isDirectory() || !sameIdentity(resultDir.stat, dotStat)) {
+      throw codedError('unsafe_path');
+    }
+    assertSameDirectory(resultDir);
+    assertSameDirectory(candidateDir);
+
+    // Fail fast if result.name already exists before staging tmpName.
+    try {
+      lstatSync(req.name, { bigint: true });
+      throw codedError('EEXIST');
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+
+    // Stage complete verified bytes in unique tmpName, emit (dev, ino) before write/fsync, then hard-link
+    // into req.name so callers never see partial bytes and parent can recover even if child is SIGKILL/timeout-killed.
+    const tmpOwner = writeExclusiveVerified(req.tmpName, buf, req.sha256, created, (owner) => {
+      emitChildLine(`CREATED_TMP:${owner.dev}:${owner.ino}`);
+    });
+    assertSameDirectory(resultDir);
+    assertSameDirectory(candidateDir);
+
+    // Atomically publish via hard-link (fails with EEXIST without overwriting, shares exact tmpOwner (dev, ino),
+    // and never exposes partial bytes). If hard-linking is unavailable, fail closed and roll back cleanly.
+    linkSync(req.tmpName, req.name);
+    const resOwner = {
+      path: req.name, dev: tmpOwner.dev, ino: tmpOwner.ino, bytes: tmpOwner.bytes, sha256: tmpOwner.sha256,
+    };
+    created.push(resOwner);
+    unlinkSync(req.tmpName);
+    created.shift();
+    verifyFileIdentityAndDigest(resOwner, resOwner.bytes, resOwner.sha256);
+    assertSameDirectory(resultDir);
+    assertSameDirectory(candidateDir);
+    emitChildLine('OK');
+    process.exitCode = 0;
+  } catch (err) {
+    if (created.length) {
+      unlinkCreatedEntries(created);
+    }
+    const code = err?.code === 'EEXIST'
+      ? 'EEXIST'
+      : (UNSAFE_DIR_ERRORS.has(err?.code) ? 'unsafe_path' : 'publish_failed');
+    try {
+      emitChildLine(`ERR:${code}`);
+    } catch {
+      /* ignore */
+    }
+    process.exitCode = code === 'EEXIST' || code === 'unsafe_path' ? 21 : 70;
+  }
+}
+
+function publishStageFiles(candidateDir, files, allowedNames, result, expectedCandidateInfo = null) {
+  let dirInfo;
+  if (expectedCandidateInfo) {
+    assertSameDirectory(expectedCandidateInfo);
+    const current = assertSafeDirChain(candidateDir);
+    if (
+      normCase(current.real) !== normCase(expectedCandidateInfo.real) ||
+      !sameIdentity(expectedCandidateInfo.stat, current.stat)
+    ) {
+      throw codedError('unsafe_path');
+    }
+    dirInfo = expectedCandidateInfo;
+  } else {
+    dirInfo = assertSafeDirChain(candidateDir);
+  }
+  const savedCwd = process.cwd();
+  let pinned = false;
+  const candidateCreated = [];
+  const separateResultDir = Boolean(result && normCase(result.dir.real) !== normCase(dirInfo.real));
+  try {
+    // Pin candidateDir via the OS process CWD handle:
+    // - On Windows NTFS, SetCurrentDirectory omits FILE_SHARE_DELETE, blocking renames of
+    //   candidateDir and its ancestors across writes and rollback without creating any lock file.
+    // - On POSIX, bare relative file names stay bound to the original directory inode ('.'),
+    //   so rollback still unlinks created artifacts from the original directory even if renamed.
+    process.chdir(dirInfo.resolved);
+    pinned = true;
+    const dotStat = lstatSync('.', { bigint: true });
+    if (!dotStat.isDirectory() || !sameIdentity(dirInfo.stat, dotStat)) {
+      throw codedError('unsafe_path');
+    }
+    assertSameDirectory(dirInfo);
+
     const seen = new Set();
     const writtenCandidates = [];
     for (const item of files) {
       if (seen.has(item.fileName)) throw new Error('duplicate_artifact_name');
       seen.add(item.fileName);
       const buf = decodeAndVerifyFile(item, allowedNames);
-      const dst = path.join(dirInfo.resolved, item.fileName);
       assertSameDirectory(dirInfo);
-      writtenCandidates.push(writeExclusiveVerified(dst, buf, item.sha256, created));
+      writtenCandidates.push(writeExclusiveVerified(item.fileName, buf, item.sha256, candidateCreated));
     }
     assertSameDirectory(dirInfo);
     for (const entry of writtenCandidates) {
@@ -491,21 +780,33 @@ function publishStageFiles(candidateDir, files, allowedNames, result) {
     }
     if (result) {
       assertSameDirectory(result.dir);
-      writeExclusiveVerified(path.join(result.dir.resolved, result.name), result.buf, sha256(result.buf), created);
-      assertSameDirectory(result.dir);
+      if (separateResultDir) {
+        // Keep parent pinned on candidateDir while a child process holds an independent OS CWD pin on result.dir.
+        assertSameDirectory(dirInfo);
+        publishResultPinned(result, dirInfo);
+      } else {
+        writeExclusiveVerified(result.name, result.buf, sha256(result.buf), candidateCreated);
+        assertSameDirectory(result.dir);
+        assertSameDirectory(dirInfo);
+      }
     }
-    assertSameDirectory(dirInfo);
     return [...seen];
   } catch (err) {
-    for (const entry of created.reverse()) {
+    if (pinned && candidateCreated.length) {
+      unlinkCreatedEntries(candidateCreated);
+    }
+    if (separateResultDir && err?.separateResultRecovery) {
+      recoverFailedSeparateResult(result, err.separateResultRecovery);
+    }
+    throw err;
+  } finally {
+    if (pinned) {
       try {
-        const current = lstatSync(entry.path, { bigint: true });
-        if (current.isFile() && sameIdentity(entry, current)) unlinkSync(entry.path);
+        process.chdir(savedCwd);
       } catch {
         /* ignore */
       }
     }
-    throw err;
   }
 }
 
@@ -520,26 +821,18 @@ export function filterSafeStderr(rawStderr) {
   return kept.length ? kept.join('\n') + '\n' : '';
 }
 
-export function readBoundedJsonFile(filePath, maxBytes = 2 * 1024 * 1024) {
-  const resolved = path.resolve(filePath);
-  const st = lstatSync(resolved, { bigint: true });
-  if (st.isSymbolicLink() || !st.isFile()) throw codedError('unsafe_path');
-  if (st.size > BigInt(maxBytes)) throw codedError('input_budget_exceeded');
-  const fd = openSync(resolved, 'r');
-  let buf;
-  try {
-    const fst = fstatSync(fd, { bigint: true });
-    if (!fst.isFile() || !sameIdentity(st, fst) || fst.size > BigInt(maxBytes)) {
-      throw codedError('unsafe_path');
-    }
-    buf = readFileSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  if (buf.length > maxBytes) throw codedError('input_budget_exceeded');
+export function readBoundedFileBytes(filePath, maxBytes = 2 * 1024 * 1024) {
+  return readLocalFile(filePath, maxBytes).bytes;
+}
+
+export function parseUtf8JsonBuffer(buf) {
   let text = buf.toString('utf-8');
   if (text.startsWith('\uFEFF')) text = text.slice(1);
   return JSON.parse(text);
+}
+
+export function readBoundedJsonFile(filePath, maxBytes = 2 * 1024 * 1024) {
+  return parseUtf8JsonBuffer(readBoundedFileBytes(filePath, maxBytes));
 }
 
 const REQUIRED_SIGN_FILES = new Map([
@@ -793,4 +1086,13 @@ export function replaceWithBackup(config, destination, bytes, prior, backupParts
       break;
     }
   }
+}
+
+const RUNTIME_SELF_PATH = fileURLToPath(import.meta.url);
+if (
+  process.argv[1] &&
+  normCase(process.argv[1]) === normCase(RUNTIME_SELF_PATH) &&
+  process.argv[2] === '--publish-result-pinned'
+) {
+  runPinnedResultPublisher();
 }

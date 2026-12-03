@@ -578,10 +578,20 @@ try {
     $stB = Invoke-Runner (Join-Path $WpDir "scripts\selftest.mjs") @(
         "--fixture", "--nudge", (Join-Path $Root "samples\nudge_plan.sample.json"), "--out", $wpOutB
     ) $WpDir
-    if ($stA.ExitCode -eq 0 -and $stB.ExitCode -eq 0 -and $stB.Stdout -match "AI 催办口径") {
-        Pass "C1-5a-st" "WorkPackage selftest 双模式（规则兜底 + AI 口径样本）均通过"
+    $wpContractOk = $false
+    try {
+        $extRes = Get-Content -LiteralPath (Join-Path $wpOutA "extract.result.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $renRes = Get-Content -LiteralPath (Join-Path $wpOutA "render.result.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        $extRoles = @("sign_report", "chart_external", "chart_sections", "chart_approval")
+        $renRoles = @("summary_md", "remind_txt", "nudge_plan_verified")
+        $extPathsOk = ($extRoles | ForEach-Object { $p = $extRes.outputs.$_; $p -and [System.IO.Path]::IsPathRooted($p) -and (Test-Path -LiteralPath $p) }) -notcontains $false
+        $renPathsOk = ($renRoles | ForEach-Object { $p = $renRes.outputs.$_; $p -and [System.IO.Path]::IsPathRooted($p) -and (Test-Path -LiteralPath $p) }) -notcontains $false
+        $wpContractOk = $extPathsOk -and $renPathsOk -and ($null -ne $extRes.metrics) -and ($null -ne $renRes.metrics)
+    } catch { $wpContractOk = $false }
+    if ($stA.ExitCode -eq 0 -and $stB.ExitCode -eq 0 -and $stB.Stdout -match "AI 催办口径" -and $wpContractOk) {
+        Pass "C1-5a-st" "WorkPackage selftest 双模式（规则兜底 + AI 口径样本）及 outputs[role]/metrics 契约均通过"
     } else {
-        Fail "C1-5a-st" "selftest 失败 ruleExit=$($stA.ExitCode) aiExit=$($stB.ExitCode)"
+        Fail "C1-5a-st" "selftest 失败 ruleExit=$($stA.ExitCode) aiExit=$($stB.ExitCode) contractOk=$wpContractOk"
     }
     Assert-NoTempLeak "C1-5a-tmp"
 

@@ -613,3 +613,43 @@ def test_packaged_entry_and_windows_launcher(paths, graphics_env, tmp_path):
     assert rejected.returncode == 21 and "找不到 IDC AI Pro 受管 Node".encode() in rejected.stderr
     zero = batch(stdin=f"3\n{current}\nibom\n1\n")
     assert zero.returncode == 0 and "[1] 生成日报".encode() in zero.stdout
+
+
+def test_merged_summary_workbook_fails_closed_with_targeted_hint(paths, graphics_env):
+    from services.tdc_official_rows import variant_file_headers
+    from tests.test_aipro_packaging import _build_plain_xlsx
+
+    tdc_headers = variant_file_headers("data_model", "tdc")
+    merged_summary = paths["source"] / "any-name-48col.xlsx"
+    _build_plain_xlsx(merged_summary, [*tdc_headers, "来源系统"], [{**row(IBOM), "来源系统": "研发平台TDC"}])
+    decoy_name = paths["source"] / "数模审批单汇总表.xlsx"
+    _build_plain_xlsx(decoy_name, [*tdc_headers, "其他列"], [{**row(IBOM), "其他列": "x"}])
+
+    ver_merged = subprocess.run(
+        [_node_exe(), str(AIPRO / "verify_ibom_connector_xlsx.mjs"), "--file", str(merged_summary), "--json"],
+        cwd=paths["cwd"], env=graphics_env, capture_output=True, timeout=30,
+    )
+    assert ver_merged.returncode == 21
+    ver_doc = json.loads(ver_merged.stdout)
+    assert ver_doc["ok"] is False and ver_doc["error"] == "invalid_or_protected_workbook"
+    assert "batch-export" in ver_doc.get("hint", "")
+
+    ver_decoy = subprocess.run(
+        [_node_exe(), str(AIPRO / "verify_ibom_connector_xlsx.mjs"), "--file", str(decoy_name), "--json"],
+        cwd=paths["cwd"], env=graphics_env, capture_output=True, timeout=30,
+    )
+    assert ver_decoy.returncode == 21
+    decoy_doc = json.loads(ver_decoy.stdout)
+    assert decoy_doc["ok"] is False and "hint" not in decoy_doc
+
+    out_merged = paths["out"] / "merged-rejected"
+    res_merged = local(paths["cwd"], graphics_env, *report_args(merged_summary, out_merged))
+    error(res_merged, 21, "invalid_table")
+    assert "batch-export" in res_merged.stderr.decode("utf-8")
+    assert not out_merged.exists()
+
+    out_decoy = paths["out"] / "decoy-rejected"
+    res_decoy = local(paths["cwd"], graphics_env, *report_args(decoy_name, out_decoy))
+    error(res_decoy, 21, "invalid_table")
+    assert "batch-export" not in res_decoy.stderr.decode("utf-8")
+    assert not out_decoy.exists()

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from services.agent_cli import aipro
+from services.agent_cli import aipro, aipro_dual
 from services.tdc_official_rows import variant_file_headers
 
 from tests.test_aipro_packaging import ROOT, _build_plain_xlsx, _isolated_env, _node_exe, _prior, _run_node
@@ -441,7 +441,15 @@ def test_workpackage_dual_extract_and_r6_r7_r8_render(tmp_path, package):
     assert code == 13 and "dual_date_mismatch" in err and not result.exists() and not list(extraction.iterdir())
     code, result, err = stage("extract", request, "r8")
     assert code == 0, err
-    assert set(json.loads(result.read_bytes())) == {"summary", "artifacts", "outputs"}
+    extract_doc = json.loads(result.read_bytes())
+    assert set(extract_doc) == {"summary", "artifacts", "outputs", "metrics"}
+    assert extract_doc["outputs"] == {
+        "sign_report": str(extraction / "sign_report.json"),
+        "chart_external": str(extraction / "external.svg"),
+        "chart_sections": str(extraction / "sections.svg"),
+        "chart_approval": str(extraction / "approval.svg"),
+    }
+    assert extract_doc["metrics"]["flows"] == 1
     ledger = extraction / "sign_report.json"
     r8 = json.loads(ledger.read_bytes())
     assert r8["schemaVersion"] == "2.0"
@@ -470,4 +478,129 @@ def test_workpackage_dual_extract_and_r6_r7_r8_render(tmp_path, package):
             "runId": request["runId"], "candidateDir": str(shown), "priorArtifacts": [_prior(prior_path)],
         }, f"render-{revision}")
         assert code == 0, (revision, err)
-        assert len(json.loads(result.read_bytes())["artifacts"]) == 3
+        render_doc = json.loads(result.read_bytes())
+        assert set(render_doc) == {"summary", "artifacts", "outputs", "metrics"}
+        assert len(render_doc["artifacts"]) == 3
+        assert render_doc["outputs"] == {
+            "summary_md": str(shown / "3D单签署进展汇总.md"),
+            "remind_txt": str(shown / "remind.txt"),
+            "nudge_plan_verified": str(shown / "nudge_plan_verified.json"),
+        }
+
+
+def test_merged_summary_header_detection_exact_only_and_parse_still_rejects(tmp_path):
+    tdc_headers = variant_file_headers("data_model", "tdc")
+    ibom_headers = variant_file_headers("data_model", "ibom")
+    assert aipro_dual.is_merged_summary_header([*tdc_headers, "来源系统"])
+    assert aipro_dual.is_merged_summary_header([*ibom_headers, "来源系统", None, ""])
+    assert not aipro_dual.is_merged_summary_header(tdc_headers)
+    assert not aipro_dual.is_merged_summary_header([*tdc_headers, "备注"])
+    assert not aipro_dual.is_merged_summary_header(["错列", *tdc_headers[1:], "来源系统"])
+
+    summary_xlsx = tmp_path / "summary.xlsx"
+    _build_plain_xlsx(summary_xlsx, [*tdc_headers, "来源系统"], [{**row(TDC), "来源系统": "研发平台TDC"}])
+    raw = summary_xlsx.read_bytes()
+    assert aipro_dual.detect_merged_summary_workbook(raw, ".xlsx")
+    with pytest.raises(aipro_dual.Failure) as exc:
+        aipro_dual.parse_export(raw, ".xlsx", 5000)
+    assert exc.value.status == "invalid_request" and exc.value.code == "invalid_table"
+
+    wrong_extra = tmp_path / "wrong.xlsx"
+    _build_plain_xlsx(wrong_extra, [*tdc_headers, "备注"], [{**row(TDC), "备注": "x"}])
+    assert not aipro_dual.detect_merged_summary_workbook(wrong_extra.read_bytes(), ".xlsx")
+
+    # P2: non-blank header beyond column 64 (e.g. col 65) MUST NOT false-positive as 48-col summary
+    wide_headers = [*tdc_headers, "来源系统", *([""] * 16), "第65列非空"]
+    wide_xlsx = tmp_path / "wide65.xlsx"
+    _build_plain_xlsx(wide_xlsx, wide_headers, [{**row(TDC), "来源系统": "研发平台TDC", "第65列非空": "val"}])
+    assert not aipro_dual.detect_merged_summary_workbook(wide_xlsx.read_bytes(), ".xlsx")
+    with pytest.raises(aipro_dual.Failure) as wide_exc:
+        aipro_dual.parse_export(wide_xlsx.read_bytes(), ".xlsx", 5000)
+    assert wide_exc.value.status == "invalid_request" and wide_exc.value.code == "invalid_table"
+
+    # Trailing blank cells past column 48 still match exact 48-col summary header
+    blank_tail_xlsx = tmp_path / "blank_tail.xlsx"
+    _build_plain_xlsx(blank_tail_xlsx, [*tdc_headers, "来源系统", "", ""], [{**row(TDC), "来源系统": "iBOM"}])
+    assert aipro_dual.detect_merged_summary_workbook(blank_tail_xlsx.read_bytes(), ".xlsx")
+
+    # P2: uncached formula cell past column 48 (e.g. col 65 BM1 with <f> and no <v>) MUST NOT false-positive
+    import io as _io
+    import zipfile as _zf
+
+    base_sum = summary_xlsx.read_bytes()
+    formula_buf = _io.BytesIO()
+    with _zf.ZipFile(_io.BytesIO(base_sum), "r") as zin, _zf.ZipFile(formula_buf, "w", _zf.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            payload = zin.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                payload = payload.replace(b"</row>", b'<c r="BM1"><f>A1</f></c></row>', 1)
+            zout.writestr(item, payload)
+    formula_raw = formula_buf.getvalue()
+    assert not aipro_dual.detect_merged_summary_workbook(formula_raw, ".xlsx")
+    with pytest.raises(aipro_dual.Failure) as formula_exc:
+        aipro_dual.parse_export(formula_raw, ".xlsx", 5000)
+    assert formula_exc.value.status == "invalid_request" and formula_exc.value.code == "invalid_table"
+
+
+def test_ooxml_root_relative_xl_relationship_targets_for_47_and_48_col_workbooks(tmp_path):
+    import zipfile
+
+    from services.xlsx_preview import REASON_CORRUPT_ZIP, XLSXPreviewError, read_xlsx_preview_bytes
+
+    def rewrite_rel(src_bytes: bytes, new_target: str) -> bytes:
+        import io as _io
+
+        out = _io.BytesIO()
+        with zipfile.ZipFile(_io.BytesIO(src_bytes), "r") as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                payload = zin.read(item.filename)
+                if item.filename == "xl/_rels/workbook.xml.rels":
+                    payload = payload.replace(b'Target="worksheets/sheet1.xml"', f'Target="{new_target}"'.encode("utf-8"))
+                zout.writestr(item, payload)
+        return out.getvalue()
+
+    for variant, project in (("tdc", TDC), ("ibom", IBOM)):
+        base_path = tmp_path / f"{variant}_rel.xlsx"
+        export(base_path, variant, [row(project)])
+        root_rel_bytes = rewrite_rel(base_path.read_bytes(), "/xl/worksheets/sheet1.xml")
+        got_variant, rows = aipro_dual.parse_export(root_rel_bytes, ".xlsx", 5000)
+        assert got_variant == variant and len(rows) == 1 and rows[0]["项目/车型"] == project
+
+    tdc_headers = variant_file_headers("data_model", "tdc")
+    sum_path = tmp_path / "sum_rel.xlsx"
+    _build_plain_xlsx(sum_path, [*tdc_headers, "来源系统"], [{**row(TDC), "来源系统": "研发平台TDC"}])
+    root_sum_bytes = rewrite_rel(sum_path.read_bytes(), "/xl/worksheets/sheet1.xml")
+    assert aipro_dual.detect_merged_summary_workbook(root_sum_bytes, ".xlsx")
+    with pytest.raises(aipro_dual.Failure) as exc:
+        aipro_dual.parse_export(root_sum_bytes, ".xlsx", 5000)
+    assert exc.value.code == "invalid_table"
+
+    # Real openpyxl workbook (which writes Target="/xl/worksheets/sheet1.xml") if openpyxl is installed
+    openpyxl = pytest.importorskip("openpyxl")
+    import io as _io
+
+    for variant, project in (("tdc", TDC), ("ibom", IBOM)):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        hdrs = variant_file_headers("data_model", variant)
+        ws.append(hdrs)
+        sample_row = row(project)
+        ws.append([sample_row.get(col, "") for col in hdrs])
+        buf = _io.BytesIO()
+        wb.save(buf)
+        wb.close()
+        got_variant, rows = aipro_dual.parse_export(buf.getvalue(), ".xlsx", 5000)
+        assert got_variant == variant and len(rows) == 1
+
+    # Escaping relationship targets MUST still be rejected
+    base_bytes = (tmp_path / "tdc_rel.xlsx").read_bytes()
+    for bad_target in (
+        "/etc/passwd",
+        "/xl/../docProps/core.xml",
+        "../secret.xml",
+        "//evil/xl/worksheets/sheet1.xml",
+        "http://evil.invalid/xl/worksheets/sheet1.xml",
+    ):
+        with pytest.raises(XLSXPreviewError) as bad_exc:
+            read_xlsx_preview_bytes(rewrite_rel(base_bytes, bad_target))
+        assert bad_exc.value.reason == REASON_CORRUPT_ZIP

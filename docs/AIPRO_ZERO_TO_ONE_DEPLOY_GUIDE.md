@@ -1,9 +1,9 @@
-# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r8 双源与离线手操）
+# VSE-Toolbox × IDC AI Pro — 从零开始生产部署与验收操作指引（r8.1 双源、离线手操与工作包宿主对齐）
 
-> r8 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.1.0。支持 TDC 与 iBOM 双源对比、外置配置和离线零额度手操。
+> r8.1 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.2.0。支持 TDC 与 iBOM 双源对比、外置配置、离线零额度手操（精确 8 件含 3 张高清 PNG），以及工作包宿主 `outputs[role]` / `metrics` / `deliverables` 根目录路径对齐。
 > **数据分级与外发边界（P0 必读）**：
-> - **内部生产部署包（`vse-aipro-deploy-*-r8.zip`）**含生产科室归属所需的 784 行内部花名册和规则种子，仅限公司内部授权终端。
-> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r8.zip`）**采用合成花名册与车型示例，供产品侧 WorkPackage 与宿主联调。构建时检查全部花名册记录、样本、工作簿 XML 和 UTF-8、UTF-16、GBK 文本。
+> - **内部生产部署包（`vse-aipro-deploy-*-r8.1.zip`）**含生产科室归属所需的 784 行内部花名册和规则种子，仅限公司内部授权终端。
+> - **产品侧脱敏联调包（`vse-aipro-partner-sanitized-*-r8.1.zip`）**采用合成花名册与车型示例，供产品侧 WorkPackage 与宿主联调。构建时检查全部花名册记录、样本、工作簿 XML 和 UTF-8、UTF-16、GBK 文本。
 > - 两包的 `samples/` 都是纯合成演示数据。外置配置、项目历史决策、备份和人工确认件须留在各自的本地授权目录。
 
 ---
@@ -19,7 +19,7 @@
 | `手操出日报.bat`、`vse_local.mjs` | 部署根目录的交互菜单与本地命令，复用签署日报 Skill 的内核 |
 | `skills/vse-sign-daily/` | Skill 发行包：3D 单签署日报（v0.2.0，可直接安装到 AI-pro） |
 | `skills/vse-project-deliverables/` | Skill 发行包：项目概览、六大交付物与 TIR 简表定位（v0.2.0，可直接安装到 AI-pro） |
-| `workpackages/vse-sign-daily-digest/` | 3 阶段工作包样板（v0.1.0，含 `validate.mjs` + `selftest.mjs`） |
+| `workpackages/vse-sign-daily-digest/` | 3 阶段工作包（v0.2.0，已对齐宿主 `outputs[role]` / `metrics` / 根目录 `deliverables` 契约，含 `validate.mjs` + `selftest.mjs`） |
 | `samples/` | 合成 47 列 TXT/XLSX、`demo_sign_report_ibom_realistic_d{1,2}.xlsx`、`demo_sign_report_tdc_realistic_d{1,2}.xlsx` 与 AI 催办示例 |
 | `schemas/agent_cli_aipro_v1.schema.json`、`schemas/agent_cli_aipro_v2.schema.json` | 既有内嵌响应契约与 r8 离线双源、外置配置契约 |
 | `SHA256SUMS.txt` | 包内所有文件的逐字节 SHA-256 校验清单 |
@@ -83,11 +83,13 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1
 
 ### Step 3：WorkPackage 样板交付与宿主联调（C1-5c，具备上架通道时执行）
 
-- 离线自检已在 Step 1 跑通（`workpackages\vse-sign-daily-digest\`）。
-- 将 `workpackages\vse-sign-daily-digest\` 交付 AI-pro 产品侧或导入个人工作包测试区，核对三点：
-  1. 宿主是否接受 `workpackage.json` 并按 ①→②→③ 调度；
-  2. 宿主在阶段③请求顶层是否传入 `runId`，并在 `priorArtifacts` 中传入 `role=sign_report`、`stageId=extract-sign` 与文件 `sha256`；
-  3. 阶段②（Agent）失败时宿主是中止工作流还是继续调度阶段③。
+- 离线自检已在 Step 1 跑通（`workpackages\vse-sign-daily-digest\`，v0.2.0）。
+- 将 `workpackages\vse-sign-daily-digest\` 交付 AI-pro 产品侧或放入 `~/.idc-ai/agent/workpackages-dev/`，实机核对四点：
+  1. 宿主是否接受 `workpackage.json`（含首阶段显式 `inputs` 与 `candidateDir` 根目录 `deliverables[].path`）并按 ①→②→③ 调度，且最终能按角色打开全部 7 项交付物（含阶段①的 3 张 SVG）；
+  2. 宿主在阶段①/③是否正确消费脚本写入的 `result.outputs[role]`（绝对路径）、`result.artifacts` 与 `result.metrics`；
+  3. 宿主在阶段③请求顶层是否传入 `runId`，并在 `priorArtifacts` 中传入 `role=sign_report`、`stageId=extract-sign` 与文件 `sha256`（绝对路径或位于已核实 `candidateDir` 内的安全相对路径均支持，禁止目录扫描兜底）；
+  4. 阶段②（Agent）失败时宿主是中止工作流还是继续调度阶段③。
+- 注：含 3 张高清中文 PNG 的 8 件成品由 Skill 与根目录零额度手操入口（`手操出日报.bat`）交付；`vse-sign-daily-digest` 当前声明的是 7 件交付物（图表为 SVG）。在 `C1-5c` 真机通过前，以 Skill 与零额度本地手操为主力交付入口。
 
 ---
 
@@ -136,6 +138,13 @@ Set-Location -LiteralPath $AgentWorkspace
 3. 验收 3 个 SVG、3 个 PNG、`3D单签署进展汇总.md` 和 `remind.txt`。双源报告应披露两种来源与基线进展，使用覆盖时应披露配置来源。
 
 通过 Skill 运行双源时，在预检和出件命令上都加 `--response-schema 2.0 --tdc-input-file <TDC当日相对路径> --tdc-project <TDC完整项目名>`，并保留原 iBOM 参数。对比时同时指定两个基线文件和同一个 `--baseline-date`。指定 `--config-dir <本地配置目录>` 时，Skill 只读加载配置。双源冲突、状态码未映射或人工复核未完成时须先解决对应门禁。
+
+### 与上游导表工作包（`digital-model-review-export`）及连接器的交接规范
+
+1. **只交接 Stage 1（`batch-export`）原始 47 列文件**：使用已配置的 TDC / iBOM 导出连接器能力（`*.export_digital_model_design_review` 与 `*.export_part_digital_model_change_report`，或上游 `digital-model-review-export` 工作包的 Stage 1）导出的原始 `tdc-dataModelDesign-*.xlsx` 与 `ibom-dataModelChange-*.xlsx` 交给本包。双源时主槽放 iBOM、TDC 放 `tdc` 专槽并显式填写业务日；连续对比须配齐同一基线日的两源原件。
+2. **严禁传入 Stage 2 的 48 列 `数模审批单汇总表.xlsx`（或其手删列版本）**：汇总表已将首列统一改为「实例号」并按三元组做有损去重，既会被 47 列契约拒绝（`21 / invalid_table`，核验器与手操工具将定向提示回选 `batch-export` 原件），即便手删第 48 列也会导致 iBOM 行被误判为 TDC 且丢失跨源冲突与废弃证据。
+3. **逐项目隔离与超时/缺源口径**：每项目、每次运行使用独立目录并记录文件哈希与行数；iBOM 采用 `PROJECT_NAME LIKE` 模糊查询，导出后须在 `inspect` 中复核完整「项目/车型」原值；TDC 强制必填项目且大批量车型可能超过 5 分钟超时——超时或缺源须显式标记，**禁止沿用旧件或冒充双源成功**（仅在显式改为单源时才出单源日报）。
+4. **DLP 写盘重开核验与脱敏模板边界**：在透明加密终端上，Python `openpyxl.save()` 成功**不能**证明下游宿主可读；须用受管运行时原位落盘并由实际消费者重开核验表头、行数与哈希，遇保护容器按 `protected_workbook` 停止。若要对外共享连接器配置，必须从字段白名单重建模板，彻底清除录制样例、员工工号、`sessionId` 与 `requestIds` 并扫描最终压缩包。
 
 ### 两层发布签收
 

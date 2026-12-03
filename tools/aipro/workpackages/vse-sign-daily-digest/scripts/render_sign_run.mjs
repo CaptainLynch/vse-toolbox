@@ -11,13 +11,43 @@ import {
   createPrivateTempDir,
   filterSafeStderr,
   commitStageOutputs,
-  readBoundedJsonFile,
+  parseUtf8JsonBuffer,
+  readBoundedFileBytes,
   resolveManagedPython,
 } from './vse_runtime.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const vseCoreDir = path.join(scriptDir, 'vse_core');
-const ALLOWED_STAGE3_FILES = new Set(['3D单签署进展汇总.md', 'remind.txt', 'nudge_plan_verified.json']);
+const STAGE3_ROLE_FILES = new Map([
+  ['summary_md', '3D单签署进展汇总.md'],
+  ['remind_txt', 'remind.txt'],
+  ['nudge_plan_verified', 'nudge_plan_verified.json'],
+]);
+const ALLOWED_STAGE3_FILES = new Set(STAGE3_ROLE_FILES.values());
+
+function buildRoleOutputs(candidateDir, artifacts, files, expectedRoleFiles) {
+  if (!Array.isArray(artifacts) || !Array.isArray(files)) return null;
+  const byFileName = new Map();
+  for (const item of files) {
+    if (!item || typeof item.fileName !== 'string' || byFileName.has(item.fileName)) return null;
+    byFileName.set(item.fileName, item);
+  }
+  if (byFileName.size !== expectedRoleFiles.size || artifacts.length !== expectedRoleFiles.size) return null;
+  const outputs = {};
+  for (const art of artifacts) {
+    if (!art || typeof art.role !== 'string' || typeof art.path !== 'string') return null;
+    const expectedName = expectedRoleFiles.get(art.role);
+    const fileRec = expectedName ? byFileName.get(expectedName) : null;
+    if (
+      !expectedName || !fileRec || art.path !== expectedName || Object.hasOwn(outputs, art.role) ||
+      art.bytes !== fileRec.bytes || art.sha256 !== fileRec.sha256
+    ) {
+      return null;
+    }
+    outputs[art.role] = path.join(candidateDir, expectedName);
+  }
+  return Object.keys(outputs).length === expectedRoleFiles.size ? outputs : null;
+}
 
 function run() {
   const args = process.argv.slice(2);
@@ -42,13 +72,16 @@ function run() {
     return 70;
   }
 
+  let reqBytes;
   let req;
+  let candidateInfo;
   try {
-    req = readBoundedJsonFile(reqPath, 2 * 1024 * 1024);
+    reqBytes = readBoundedFileBytes(reqPath, 2 * 1024 * 1024);
+    req = parseUtf8JsonBuffer(reqBytes);
     if (!req || typeof req !== 'object' || Array.isArray(req) || typeof req.candidateDir !== 'string' || !req.candidateDir.trim()) {
       throw new Error('invalid_candidate_dir');
     }
-    assertSafeDirChain(req.candidateDir);
+    candidateInfo = assertSafeDirChain(req.candidateDir);
   } catch {
     console.error('IDC_INPUT_ERROR: invalid_request_json');
     return 21;
@@ -67,8 +100,8 @@ function run() {
     try {
       child = spawnSync(
         py,
-        ['-B', '-P', '-m', 'services.agent_cli.aipro', 'wp-render', '--request', reqPath, '--result', pyoutPath],
-        { env: buildIsolatedPythonEnv(vseCoreDir), encoding: 'utf-8', maxBuffer: 16 * 1024 * 1024 },
+        ['-B', '-P', '-m', 'services.agent_cli.aipro', 'wp-render', '--request', '-', '--result', pyoutPath],
+        { input: reqBytes, env: buildIsolatedPythonEnv(vseCoreDir), encoding: 'utf-8', maxBuffer: 16 * 1024 * 1024 },
       );
     } catch {
       console.error('runtime_error: spawn_python_failed');
@@ -95,11 +128,18 @@ function run() {
 
     const outs = obj.outputs || {};
     const files = outs.files || [];
+    const artifacts = obj.artifacts || [];
+    const roleOutputs = buildRoleOutputs(candidateInfo.resolved, artifacts, files, STAGE3_ROLE_FILES);
+    if (!roleOutputs) {
+      console.error('runtime_error: bad_pyout');
+      return 70;
+    }
 
     const finalResult = {
       summary: obj.summary,
-      artifacts: obj.artifacts || [],
-      outputs: {
+      outputs: roleOutputs,
+      artifacts,
+      metrics: {
         owners: outs.owners || 0,
         owner_groups: outs.owner_groups || 0,
         overdue: outs.overdue || 0,
@@ -108,7 +148,7 @@ function run() {
       },
     };
     try {
-      commitStageOutputs(req.candidateDir, files, ALLOWED_STAGE3_FILES, resPath, finalResult);
+      commitStageOutputs(req.candidateDir, files, ALLOWED_STAGE3_FILES, resPath, finalResult, candidateInfo);
     } catch (err) {
       if (err?.code === 'EEXIST' || err?.code === 'unsafe_path') {
         console.error(`IDC_INPUT_ERROR: ${err.code === 'EEXIST' ? 'output_exists' : 'unsafe_path'}`);

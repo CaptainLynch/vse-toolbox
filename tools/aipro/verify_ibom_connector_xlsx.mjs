@@ -46,10 +46,17 @@ import json
 import sys
 import zipfile
 from pathlib import Path
-from services.agent_cli.aipro_dual import numeric_status_counts, parse_export
+from services.agent_cli.aipro_dual import (
+    MERGED_SUMMARY_HINT,
+    detect_merged_summary_workbook,
+    numeric_status_counts,
+    parse_export,
+)
+from services.agent_cli.contract import Failure
 from services.agent_cli.paths import check_local, read_file
 
 limit = 15 * 1024 * 1024
+data = None
 try:
     data = read_file(check_local(Path(sys.argv[1])), limit)
     if not data.startswith(b"PK\x03\x04"):
@@ -94,6 +101,12 @@ try:
         payload["error"] = error
     print(json.dumps(payload))
     sys.exit(0 if ok else 13 if error == "status_code_unmapped" else 21)
+except Failure as exc:
+    payload = dict(ok=False, error="invalid_or_protected_workbook")
+    if exc.code == "invalid_table" and data is not None and detect_merged_summary_workbook(data, ".xlsx"):
+        payload["hint"] = MERGED_SUMMARY_HINT
+    print(json.dumps(payload, ensure_ascii=False))
+    sys.exit(21)
 except Exception:
     print(json.dumps(dict(ok=False, error="invalid_or_protected_workbook")))
     sys.exit(21)

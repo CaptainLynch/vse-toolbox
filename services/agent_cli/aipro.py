@@ -2533,6 +2533,21 @@ def _wp_slot_date_mismatch(request, values, business_date, baseline_date):
     return False
 
 
+def _read_wp_request(req_path: str) -> dict[str, Any]:
+    """Read a bounded workpackage request JSON from stdin ('-') or a verified local file."""
+    limit = 2 * 1024 * 1024
+    if req_path == "-":
+        raw = sys.stdin.buffer.read(limit + 1)
+        if not raw or len(raw) > limit:
+            raise ValueError
+    else:
+        raw = read_file(check_local(Path(req_path)), limit)
+    request = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(request, dict):
+        raise ValueError
+    return request
+
+
 def _run_wp_extract(argv: list[str]) -> int:
     if "--request" not in argv or "--result" not in argv:
         sys.stderr.write("usage: wp-extract --request <req.json> --result <res.json>\n")
@@ -2545,10 +2560,8 @@ def _run_wp_extract(argv: list[str]) -> int:
     req_path = argv[req_idx + 1]
     res_path = argv[res_idx + 1]
     try:
-        request = json.loads(read_file(check_local(Path(req_path)), 2 * 1024 * 1024).decode("utf-8-sig"))
-        if not isinstance(request, dict):
-            raise ValueError
-    except (OSError, ValueError, Failure):
+        request = _read_wp_request(req_path)
+    except (OSError, UnicodeError, ValueError, Failure):
         sys.stderr.write(f"{IDC_INPUT_ERROR}invalid_request_json\n")
         return 21
 
@@ -2787,6 +2800,29 @@ def _run_wp_extract(argv: list[str]) -> int:
         return 70
 
 
+def _resolve_prior_path(raw_path: str, request: Mapping[str, Any]) -> Path:
+    """Resolve an absolute or candidateDir-rooted relative priorArtifact path fail-closed."""
+    if not isinstance(raw_path, str) or not raw_path.strip() or raw_path != raw_path.strip():
+        raise invalid("unsafe_path")
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        return check_local(candidate)
+    if candidate.drive or raw_path.startswith(("/", "\\")):
+        raise invalid("unsafe_path")
+    base_raw = request.get("candidateDir")
+    if not isinstance(base_raw, str) or not base_raw.strip():
+        raise invalid("unsafe_path")
+    base_dir = check_local(Path(base_raw))
+    check_path(base_dir, directory=True)
+    parts = relative_parts(raw_path)
+    target = check_local(base_dir.joinpath(*parts))
+    base_prefix = os.path.normcase(str(base_dir).rstrip("\\/")) + os.sep
+    if not os.path.normcase(str(target)).startswith(base_prefix):
+        raise invalid("unsafe_path")
+    check_path(target, directory=False)
+    return target
+
+
 def _read_prior_artifact(
     request: Mapping[str, Any],
     role: str,
@@ -2794,7 +2830,7 @@ def _read_prior_artifact(
     required: bool,
     expected_stage: str | None = None,
 ) -> tuple[bytes | None, Mapping[str, Any] | None]:
-    """Read a strictly unique host-verified priorArtifact without candidateDir fallback."""
+    """Read a strictly unique host-verified priorArtifact without candidateDir scanning fallback."""
     priors = request.get("priorArtifacts")
     if priors is None:
         matches: list[Mapping[str, Any]] = []
@@ -2823,10 +2859,11 @@ def _read_prior_artifact(
                     raise Failure("blocked", "prior_stage_mismatch")
 
     raw_path = entry.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip():
+    if not isinstance(raw_path, str) or not raw_path.strip() or raw_path != raw_path.strip():
         raise invalid(f"invalid_prior_{role}")
     try:
-        raw_bytes = read_file(check_local(Path(raw_path)), BUDGETS["artifactBytes"])
+        resolved_path = _resolve_prior_path(raw_path, request)
+        raw_bytes = read_file(resolved_path, BUDGETS["artifactBytes"])
     except (OSError, Failure):
         raise invalid(f"unreadable_prior_{role}") from None
 
@@ -3016,10 +3053,8 @@ def _run_wp_render(argv: list[str]) -> int:
     req_path = argv[req_idx + 1]
     res_path = argv[res_idx + 1]
     try:
-        request = json.loads(read_file(check_local(Path(req_path)), 2 * 1024 * 1024).decode("utf-8-sig"))
-        if not isinstance(request, dict):
-            raise ValueError
-    except (OSError, ValueError, Failure):
+        request = _read_wp_request(req_path)
+    except (OSError, UnicodeError, ValueError, Failure):
         sys.stderr.write(f"{IDC_INPUT_ERROR}invalid_request_json\n")
         return 21
 

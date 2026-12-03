@@ -1,6 +1,6 @@
 # VSE-Toolbox 嵌入 IDC AI Pro — 生产环境（C1）验收测试方案与操作指引
 
-> r8 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.1.0。
+> r8.1 适用于 `vse-sign-daily` v0.2.0、`vse-project-deliverables` v0.2.0 和 `vse-sign-daily-digest` v0.2.0。
 > 内部生产包含 784 行内部花名册种子，仅发公司授权终端。产品侧联调包以合成种子替换，并扫描全量花名册、文本与 XLSX 内部 XML。两包样本均为合成数据。外置设置、决策台账、备份和确认件仅保存在本地授权目录。
 
 ---
@@ -97,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1 -TestLocalDb
 
 ### Step 3a　真实双源出口与无桌面端签收
 
-1. 在公司授权终端通过两个连接器导出同一业务日的 iBOM、TDC 明文工作簿。各自保留原始 47 列，采集上游去重总数用于对账。连续对比时准备同一基线日的两份出口。
+1. 在公司授权终端通过已配置的 TDC / iBOM 导出连接器（`*.export_digital_model_design_review` 与 `*.export_part_digital_model_change_report`，或上游 `digital-model-review-export` 工作包的 Stage 1 `batch-export`）导出同一业务日的 iBOM、TDC 原始 47 列明文工作簿。各自保留原始表头（严禁传入 Stage 2 的 48 列 `数模审批单汇总表.xlsx`），每项目/每次运行独立隔离并记录哈希、行数与可选上游去重总数；TDC 大批量车型超时或缺源须显式标记，不得沿用旧件或冒充双源成功。连续对比时准备同一基线日的两份出口。
 2. 运行 `run_prod_smoke.ps1 -TestRealIbomXlsx <iBOM出口> -TestRealTdcXlsx <TDC出口> -BusinessDate <业务日>`，可附 `-RealUpstreamTotal <iBOM去重总数> -RealTdcUpstreamTotal <TDC去重总数>`。C1-4d 检查 TDC 表头、数字状态码与指定的对账总数，并执行 v2 只读预检。仅记录脱敏计数和门禁状态。
 3. 双击 `手操出日报.bat`，选择「生成日报」，录入两个当日工作簿、两份基线与外置配置，核对精确项目名并逐项确认长周期候选。历史决策只用于预填。可先通过「维护花名册与长周期规则/词表」预览并提交配置覆盖。配置和成品目录均须位于解压目录之外。
 4. 验证双源进展、MD 来源披露、冲突停止出件及 8 件明文成品。人工打开 3 个 PNG 检查中文和预览，检查 TEMP 无残留。
@@ -122,11 +122,12 @@ powershell -ExecutionPolicy Bypass -File .\run_prod_smoke.ps1 -TestLocalDb
    - 下载/打开 `report.eml`、`3D单签署进展汇总.md`、`remind.txt` 均为正常可读内容；
    - 提示词 4 触发 `fixture_project` / `IDC_INPUT_ERROR:` 后，AI 立即停止盲目重试并准确转述原因；
    - 检查本次对话落盘的 AI-pro 会话 JSONL 日志：确认无密码/Cookie/域账号、无原始 Python Traceback、无敏感文件路径泄漏。
-4. **WorkPackage 样板上架核对（向 AI-pro 侧确认）**：
-   - 将 `workpackages/vse-sign-daily-digest/` 交给 AI-pro 产品侧或导入个人工作包测试区，核对：
-     1. 宿主是否接受该 `workpackage.json` 结构并完整跑通 ①→②→③；
-     2. 宿主在阶段③请求顶层传递 `runId`，并在 `priorArtifacts` 中传递 `role=sign_report`、`stageId=extract-sign` 与文件 `sha256`；
-     3. 若阶段②（Agent）失败，宿主是中止工作流还是继续调度阶段③。
+4. **WorkPackage 样板上架核对（C1-5c，向 AI-pro 侧确认）**：
+   - 将 `workpackages/vse-sign-daily-digest/`（v0.2.0）交给 AI-pro 产品侧或放入 `~/.idc-ai/agent/workpackages-dev/`，核对：
+     1. 宿主是否接受该 `workpackage.json` 结构（含首阶段显式 `inputs` 与 `candidateDir` 根目录 `deliverables[].path`）并完整跑通 ①→②→③，且能按角色打开全部 7 项交付（含阶段①三张 SVG）；
+     2. 宿主是否正确消费脚本写入的 `result.outputs[role]`（绝对路径）、`result.artifacts` 与 `result.metrics`；
+     3. 宿主在阶段③请求顶层传递 `runId`，并在 `priorArtifacts` 中传递 `role=sign_report`、`stageId=extract-sign` 与文件 `sha256`（支持绝对路径与位于已核实 `candidateDir` 内的安全相对路径，禁止目录扫描兜底）；
+     4. 若阶段②（Agent）失败，宿主是中止工作流还是继续调度阶段③。
 
 ---
 

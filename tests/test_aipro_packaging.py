@@ -1276,9 +1276,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const candidate = path.resolve('candidate');
 const result = path.resolve('result.json');
+const oldFirst = path.resolve('old-first.txt');
+const oldFirst2 = path.resolve('old-first-2.txt');
 fs.mkdirSync(candidate);
 const realWrite = fs.writeFileSync;
 const realSync = fs.fsyncSync;
@@ -1301,15 +1304,44 @@ assert.deepEqual(fs.readdirSync(candidate), []);
 assert.equal(fs.existsSync(result), false);
 
 fs.writeFileSync = realWrite;
+const sameResult = path.join(candidate, 'result.json');
 let syncs = 0;
 fs.fsyncSync = (fd) => {
   if (++syncs === 3) throw new Error('injected result fsync failure');
   return realSync(fd);
 };
 syncBuiltinESMExports();
-assert.throws(commit, /injected result fsync failure/);
+assert.throws(
+  () => runtime.commitStageOutputs(candidate, files, new Set(files.map((f) => f.fileName)), sameResult, { ok: true }),
+  /injected result fsync failure/,
+);
 assert.deepEqual(fs.readdirSync(candidate), []);
-assert.equal(fs.existsSync(result), false);
+assert.equal(fs.existsSync(sameResult), false);
+
+// Separate result dir fsync failure in pinned child must roll back both result.json and all candidate files.
+fs.fsyncSync = realSync;
+syncBuiltinESMExports();
+const childFsyncPreload = path.resolve('child-fsync-fail.mjs');
+fs.writeFileSync(
+  childFsyncPreload,
+  "import fs from 'node:fs';\n"
+  + "import { syncBuiltinESMExports } from 'node:module';\n"
+  + "if (process.argv.includes('--publish-result-pinned')) {\n"
+  + "  fs.fsyncSync = () => { throw new Error('injected child result fsync failure'); };\n"
+  + "  syncBuiltinESMExports();\n"
+  + "}\n",
+);
+const prevNodeOpts = process.env.NODE_OPTIONS;
+process.env.NODE_OPTIONS = '--import=' + pathToFileURL(childFsyncPreload).href;
+try {
+  assert.throws(commit, (err) => err && err.code === 'publish_failed');
+  assert.deepEqual(fs.readdirSync(candidate), []);
+  assert.equal(fs.existsSync(result), false);
+} finally {
+  if (prevNodeOpts === undefined) delete process.env.NODE_OPTIONS;
+  else process.env.NODE_OPTIONS = prevNodeOpts;
+  fs.unlinkSync(childFsyncPreload);
+}
 
 // Replace an earlier candidate while a later write fails. Rollback must preserve the replacement.
 fs.fsyncSync = realSync;
@@ -1317,7 +1349,7 @@ writes = 0;
 fs.writeFileSync = (fd, bytes) => {
   if (++writes === 2) {
     const first = path.join(candidate, 'first.txt');
-    fs.renameSync(first, path.resolve('old-first.txt'));
+    fs.renameSync(first, oldFirst);
     realWrite(first, 'replacement');
     throw new Error('injected replacement');
   }
@@ -1334,7 +1366,7 @@ writes = 0;
 fs.writeFileSync = (fd, bytes) => {
   if (++writes === 2) {
     const first = path.join(candidate, 'first.txt');
-    fs.renameSync(first, path.resolve('old-first-2.txt'));
+    fs.renameSync(first, oldFirst2);
     realWrite(first, 'silent-replacement');
   }
   return realWrite(fd, bytes);
@@ -3276,3 +3308,649 @@ def test_wave4_deploy_zip_assembly_dual_bundles_and_real_ibom_smoke(tmp_path):
                 assert hashlib.sha256(workbook.read_bytes()).hexdigest() in (
                     root / "SHA256SUMS.txt"
                 ).read_text(encoding="utf-8")
+
+
+def test_r81_workpackage_host_contract_and_relative_prior_paths(tmp_path):
+    dist_dir = build_all(tmp_path / "aipro_dist", repo=ROOT)
+    wp_dir = dist_dir / "workpackages/vse-sign-daily-digest"
+    env = _isolated_env(tmp_path)
+
+    manifest = json.loads((wp_dir / "workpackage.json").read_text(encoding="utf-8"))
+    top_input_ids = [item["id"] for item in manifest["inputs"]]
+    assert manifest["stages"][0]["inputs"] == top_input_ids
+    for item in manifest["deliverables"]:
+        assert item["path"] == item["fileName"] and not item["path"].startswith("output/")
+
+    # validate.mjs rejects stale output/ prefix and missing first-stage inputs
+    for name, mutate in (
+        ("stale_deliverable_prefix", lambda w: w["deliverables"][0].__setitem__("path", "output/3D单签署进展汇总.md")),
+        ("missing_stage0_inputs", lambda w: w["stages"][0].pop("inputs", None)),
+    ):
+        bad_wp = tmp_path / f"bad_r81_{name}"
+        shutil.copytree(wp_dir, bad_wp)
+        doc = json.loads((bad_wp / "workpackage.json").read_text(encoding="utf-8"))
+        mutate(doc)
+        (bad_wp / "workpackage.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+        rc, out, _ = _run_node(bad_wp / "scripts/validate.mjs", [], bad_wp, env)
+        assert rc != 0, (name, out)
+
+    # Extract stage outputs[role] = absPath + metrics + artifacts
+    run_id = "r81-host-contract"
+    cdir = tmp_path / "cand_r81"
+    cdir.mkdir()
+    ext_req = tmp_path / "ext.req.json"
+    ext_res = tmp_path / "ext.res.json"
+    ext_req.write_text(json.dumps({
+        "runId": run_id,
+        "candidateDir": str(cdir),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    rc_ext, _, err_ext = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(ext_req), "--result", str(ext_res)], wp_dir, env,
+    )
+    assert rc_ext == 0, err_ext
+    ext_doc = json.loads(ext_res.read_text(encoding="utf-8"))
+    assert set(ext_doc) == {"summary", "outputs", "artifacts", "metrics"}
+    assert ext_doc["outputs"] == {
+        "sign_report": str(cdir / "sign_report.json"),
+        "chart_external": str(cdir / "external.svg"),
+        "chart_sections": str(cdir / "sections.svg"),
+        "chart_approval": str(cdir / "approval.svg"),
+    }
+    assert ext_doc["metrics"]["project"] == "DEMO-A"
+
+    # Relative priorArtifacts inside candidateDir succeeds when stageId + sha256 + runId all match
+    sign_bytes = (cdir / "sign_report.json").read_bytes()
+    sign_sha = hashlib.sha256(sign_bytes).hexdigest()
+    rel_render_dir = tmp_path / "render_rel"
+    rel_render_dir.mkdir()
+    (rel_render_dir / "stage1").mkdir()
+    (rel_render_dir / "stage1" / "sign_report.json").write_bytes(sign_bytes)
+    ren_req = tmp_path / "ren_rel.req.json"
+    ren_res = tmp_path / "ren_rel.res.json"
+    ren_req.write_text(json.dumps({
+        "runId": run_id,
+        "candidateDir": str(rel_render_dir),
+        "priorArtifacts": [{
+            "role": "sign_report",
+            "stageId": "extract-sign",
+            "path": "stage1/sign_report.json",
+            "bytes": len(sign_bytes),
+            "sha256": sign_sha,
+        }],
+    }), encoding="utf-8")
+    rc_ren, _, err_ren = _run_node(
+        wp_dir / "scripts/render_sign_run.mjs", ["--request", str(ren_req), "--result", str(ren_res)], wp_dir, env,
+    )
+    assert rc_ren == 0, err_ren
+    ren_doc = json.loads(ren_res.read_text(encoding="utf-8"))
+    assert set(ren_doc) == {"summary", "outputs", "artifacts", "metrics"}
+    assert ren_doc["outputs"] == {
+        "summary_md": str(rel_render_dir / "3D单签署进展汇总.md"),
+        "remind_txt": str(rel_render_dir / "remind.txt"),
+        "nudge_plan_verified": str(rel_render_dir / "nudge_plan_verified.json"),
+    }
+    assert ren_doc["metrics"]["nudge_source"] == "规则兜底"
+
+    # Unsafe relative priorArtifacts (traversal, rooted slash, drive-relative, junction/symlink escape) MUST fail closed
+    outside = tmp_path / "outside_prior"
+    outside.mkdir()
+    (outside / "sign_report.json").write_bytes(sign_bytes)
+    escape_dir = tmp_path / "render_escape"
+    escape_dir.mkdir()
+    link_sub = escape_dir / "linked"
+    if os.name == "nt":
+        junc = subprocess.run(
+            f'cmd.exe /d /v:off /c mklink /J "{link_sub}" "{outside}"',
+            capture_output=True, timeout=30,
+        )
+        assert junc.returncode == 0, junc.stderr
+    else:
+        link_sub.symlink_to(outside, target_is_directory=True)
+
+    for case, bad_path in (
+        ("parent_traversal", "../outside_prior/sign_report.json"),
+        ("leading_slash", "/sign_report.json"),
+        ("leading_backslash", "\\sign_report.json"),
+        ("drive_relative", "C:sign_report.json"),
+        ("reparse_escape", "linked/sign_report.json"),
+    ):
+        bad_req = tmp_path / f"bad_rel_{case}.req.json"
+        bad_res = tmp_path / f"bad_rel_{case}.res.json"
+        bad_req.write_text(json.dumps({
+            "runId": run_id,
+            "candidateDir": str(escape_dir),
+            "priorArtifacts": [{
+                "role": "sign_report",
+                "stageId": "extract-sign",
+                "path": bad_path,
+                "bytes": len(sign_bytes),
+                "sha256": sign_sha,
+            }],
+        }), encoding="utf-8")
+        rc_bad, _, err_bad = _run_node(
+            wp_dir / "scripts/render_sign_run.mjs", ["--request", str(bad_req), "--result", str(bad_res)], wp_dir, env,
+        )
+        assert rc_bad == 21 and "unreadable_prior_sign_report" in err_bad, (case, rc_bad, err_bad)
+        assert not bad_res.exists()
+
+
+def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
+    dist_dir = build_all(tmp_path / "aipro_dist", repo=ROOT)
+    wp_dir = dist_dir / "workpackages/vse-sign-daily-digest"
+    env = _isolated_env(tmp_path)
+
+    # (1) If host mutates reqPath on disk AFTER Node reads it (before Python spawns),
+    #     Python consumes Node's exact reqBytes via stdin ('--request -') and NEVER mixes run B into dir A.
+    dir_a = tmp_path / "cand_A"
+    dir_b = tmp_path / "cand_B"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    req_path = tmp_path / "shared.req.json"
+    res_path = tmp_path / "shared.res.json"
+    req_a = {
+        "runId": "run-A-only",
+        "candidateDir": str(dir_a),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }
+    req_b = {
+        "runId": "run-B-mutated",
+        "candidateDir": str(dir_b),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }
+    req_path.write_text(json.dumps(req_a), encoding="utf-8")
+
+    mutate_preload = tmp_path / "mutate-req-preload.mjs"
+    mutate_preload.write_text(
+        "import cp from 'node:child_process';\n"
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const origSpawnSync = cp.spawnSync;\n"
+        "cp.spawnSync = (...args) => {\n"
+        "  fs.writeFileSync(process.env.TEST_MUTATE_REQ_PATH, process.env.TEST_MUTATE_REQ_BODY, 'utf-8');\n"
+        "  return origSpawnSync(...args);\n"
+        "};\n"
+        "syncBuiltinESMExports();\n",
+        encoding="utf-8",
+    )
+    env_mut = {
+        **env,
+        "NODE_OPTIONS": f"--import={mutate_preload.as_uri()}",
+        "TEST_MUTATE_REQ_PATH": str(req_path),
+        "TEST_MUTATE_REQ_BODY": json.dumps(req_b),
+    }
+    rc, _, err = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(req_path), "--result", str(res_path)], wp_dir, env_mut,
+    )
+    assert rc == 0, err
+    ledger = json.loads((dir_a / "sign_report.json").read_text(encoding="utf-8"))
+    assert ledger["runId"] == "run-A-only"
+    assert not list(dir_b.iterdir())
+
+    # (2) If candidateDir is swapped with a different directory inode between initial check and commit,
+    #     commitStageOutputs MUST detect the identity mismatch and fail closed with exit 21 / unsafe_path.
+    swap_dir = tmp_path / "cand_swap"
+    moved_dir = tmp_path / "cand_moved_orig"
+    swap_dir.mkdir()
+    swap_req = tmp_path / "swap.req.json"
+    swap_res = tmp_path / "swap.res.json"
+    swap_req.write_text(json.dumps({
+        "runId": "run-swap-check",
+        "candidateDir": str(swap_dir),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+
+    swap_preload = tmp_path / "swap-dir-preload.mjs"
+    swap_preload.write_text(
+        "import cp from 'node:child_process';\n"
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const origSpawnSync = cp.spawnSync;\n"
+        "cp.spawnSync = (...args) => {\n"
+        "  const res = origSpawnSync(...args);\n"
+        "  fs.renameSync(process.env.TEST_SWAP_DIR, process.env.TEST_MOVED_DIR);\n"
+        "  fs.mkdirSync(process.env.TEST_SWAP_DIR);\n"
+        "  return res;\n"
+        "};\n"
+        "syncBuiltinESMExports();\n",
+        encoding="utf-8",
+    )
+    env_swap = {
+        **env,
+        "NODE_OPTIONS": f"--import={swap_preload.as_uri()}",
+        "TEST_SWAP_DIR": str(swap_dir),
+        "TEST_MOVED_DIR": str(moved_dir),
+    }
+    rc_sw, _, err_sw = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(swap_req), "--result", str(swap_res)], wp_dir, env_swap,
+    )
+    assert rc_sw == 21 and "unsafe_path" in err_sw, (rc_sw, err_sw)
+    assert not list(swap_dir.iterdir()) and not list(moved_dir.iterdir()) and not swap_res.exists()
+
+    # (3) Directory swap right before process.chdir pin: dotStat identity check catches mismatch immediately,
+    #     creates zero lock/artifact files in either directory, and restores cwd cleanly.
+    prepin_dir = tmp_path / "cand_prepin"
+    prepin_moved = tmp_path / "cand_prepin_moved"
+    prepin_dir.mkdir()
+    prepin_req = tmp_path / "prepin.req.json"
+    prepin_res = tmp_path / "prepin.res.json"
+    prepin_req.write_text(json.dumps({
+        "runId": "run-prepin-swap",
+        "candidateDir": str(prepin_dir),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    prepin_preload = tmp_path / "prepin-swap-preload.mjs"
+    prepin_preload.write_text(
+        "import fs from 'node:fs';\n"
+        "const origChdir = process.chdir;\n"
+        "let swapped = false;\n"
+        "process.chdir = (target) => {\n"
+        "  if (!swapped && typeof target === 'string' && target.toLowerCase() === process.env.TEST_PREPIN_DIR.toLowerCase()) {\n"
+        "    swapped = true;\n"
+        "    fs.renameSync(process.env.TEST_PREPIN_DIR, process.env.TEST_PREPIN_MOVED);\n"
+        "    fs.mkdirSync(process.env.TEST_PREPIN_DIR);\n"
+        "  }\n"
+        "  return origChdir.call(process, target);\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    rc_pre, _, err_pre = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(prepin_req), "--result", str(prepin_res)],
+        wp_dir,
+        {
+            **env,
+            "NODE_OPTIONS": f"--import={prepin_preload.as_uri()}",
+            "TEST_PREPIN_DIR": str(prepin_dir),
+            "TEST_PREPIN_MOVED": str(prepin_moved),
+        },
+    )
+    assert rc_pre == 21 and "unsafe_path" in err_pre, (rc_pre, err_pre)
+    assert not list(prepin_dir.iterdir()) and not list(prepin_moved.iterdir()) and not prepin_res.exists()
+
+    # (4) Attempted swap STRICTLY BETWEEN file #1 closing and file #2 opening (ZERO artifact handles open,
+    #     ONLY the CWD directory pin active) + verify zero residue before AND after final cwd restore.
+    mid_dir = tmp_path / "cand_mid"
+    mid_moved = tmp_path / "cand_mid_moved"
+    mid_post_moved = tmp_path / "cand_mid_post_moved"
+    mid_dir.mkdir()
+    mid_req = tmp_path / "mid.req.json"
+    mid_res = tmp_path / "mid.res.json"
+    mid_req.write_text(json.dumps({
+        "runId": "run-mid-swap",
+        "candidateDir": str(mid_dir),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    mid_preload = tmp_path / "mid-swap-preload.mjs"
+    mid_preload.write_text(
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const origOpen = fs.openSync;\n"
+        "const origChdir = process.chdir;\n"
+        "let attempted = false;\n"
+        "fs.openSync = (p, flags, ...rest) => {\n"
+        "  if (!attempted && flags === 'wx' && p === 'external.svg') {\n"
+        "    attempted = true;\n"
+        "    try {\n"
+        "      fs.renameSync(process.env.TEST_MID_DIR, process.env.TEST_MID_MOVED);\n"
+        "      fs.mkdirSync(process.env.TEST_MID_DIR);\n"
+        "    } catch (e) {\n"
+        "      process.stderr.write('PIN_BLOCKED_BETWEEN_WRITES:' + e.code + '\\n');\n"
+        "    }\n"
+        "    throw Object.assign(new Error('unsafe_path'), { code: 'unsafe_path' });\n"
+        "  }\n"
+        "  return origOpen(p, flags, ...rest);\n"
+        "};\n"
+        "syncBuiltinESMExports();\n"
+        "let entered = false;\n"
+        "process.chdir = (target) => {\n"
+        "  const res = origChdir.call(process, target);\n"
+        "  if (!entered && typeof target === 'string' && target.toLowerCase() === process.env.TEST_MID_DIR.toLowerCase()) {\n"
+        "    entered = true;\n"
+        "  } else if (entered) {\n"
+        "    entered = false;\n"
+        "    if (fs.existsSync(process.env.TEST_MID_DIR) && !fs.existsSync(process.env.TEST_MID_POST_MOVED)) {\n"
+        "      fs.renameSync(process.env.TEST_MID_DIR, process.env.TEST_MID_POST_MOVED);\n"
+        "    }\n"
+        "  }\n"
+        "  return res;\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    rc_mid, _, err_mid = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(mid_req), "--result", str(mid_res)],
+        wp_dir,
+        {
+            **env,
+            "NODE_OPTIONS": f"--import={mid_preload.as_uri()}",
+            "TEST_MID_DIR": str(mid_dir),
+            "TEST_MID_MOVED": str(mid_moved),
+            "TEST_MID_POST_MOVED": str(mid_post_moved),
+        },
+    )
+    assert rc_mid == 21 and "unsafe_path" in err_mid, (rc_mid, err_mid)
+    if os.name == "nt":
+        assert "PIN_BLOCKED_BETWEEN_WRITES:EBUSY" in err_mid and not mid_moved.exists()
+    assert not mid_res.exists()
+    assert mid_post_moved.is_dir() and not mid_dir.exists()
+    assert list(mid_post_moved.iterdir()) == []
+    if mid_moved.exists():
+        assert list(mid_moved.iterdir()) == []
+
+    # (4b) Separate result directory (--result in a different directory from candidateDir):
+    #      (i) swapping result.dir right between parent pre-check and pinned child spawn rejects with unsafe_path
+    #          and rolls back all candidate files;
+    #      (ii) after result.json is written, verified, and CLOSED (zero artifact/result file handles open),
+    #           both result.dir (child OS CWD pin) and candidateDir (parent OS CWD pin) block rename on Windows
+    #           (EBUSY), and rollback removes both result.json and all 4 candidate files with zero residue;
+    #      (iii) pre-existing result.json in separate result.dir returns 21/output_exists without touching it
+    #            and rolls back all 4 candidate files.
+    sep_cand = tmp_path / "sep_cand_pre"
+    sep_res_dir = tmp_path / "sep_res_pre"
+    sep_res_moved = tmp_path / "sep_res_pre_moved"
+    sep_cand.mkdir()
+    sep_res_dir.mkdir()
+    sep_req = tmp_path / "sep_pre.req.json"
+    sep_res = sep_res_dir / "extract.result.json"
+    sep_req.write_text(json.dumps({
+        "runId": "run-sep-res-pre",
+        "candidateDir": str(sep_cand),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    sep_pre_preload = tmp_path / "sep-res-pre-preload.mjs"
+    sep_pre_preload.write_text(
+        "import cp from 'node:child_process';\n"
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const origSpawn = cp.spawnSync;\n"
+        "let swapped = false;\n"
+        "cp.spawnSync = (cmd, args, opts) => {\n"
+        "  if (!swapped && Array.isArray(args) && args.includes('--publish-result-pinned')) {\n"
+        "    swapped = true;\n"
+        "    fs.renameSync(process.env.TEST_SEP_RES_DIR, process.env.TEST_SEP_RES_MOVED);\n"
+        "    fs.mkdirSync(process.env.TEST_SEP_RES_DIR);\n"
+        "  }\n"
+        "  return origSpawn(cmd, args, opts);\n"
+        "};\n"
+        "syncBuiltinESMExports();\n",
+        encoding="utf-8",
+    )
+    rc_sep_pre, _, err_sep_pre = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(sep_req), "--result", str(sep_res)],
+        wp_dir,
+        {
+            **env,
+            "NODE_OPTIONS": f"--import={sep_pre_preload.as_uri()}",
+            "TEST_SEP_RES_DIR": str(sep_res_dir),
+            "TEST_SEP_RES_MOVED": str(sep_res_moved),
+        },
+    )
+    assert rc_sep_pre == 21 and "unsafe_path" in err_sep_pre, (rc_sep_pre, err_sep_pre)
+    assert sep_res_moved.is_dir() and list(sep_res_moved.iterdir()) == []
+    assert list(sep_res_dir.iterdir()) == [] and list(sep_cand.iterdir()) == []
+
+    sep_cand2 = tmp_path / "sep_cand_mid"
+    sep_cand_moved2 = tmp_path / "sep_cand_mid_moved"
+    sep_cand_post_moved2 = tmp_path / "sep_cand_mid_post_moved"
+    sep_res_dir2 = tmp_path / "sep_res_mid"
+    sep_res_moved2 = tmp_path / "sep_res_mid_moved"
+    sep_res_post_moved2 = tmp_path / "sep_res_mid_post_moved"
+    sep_diag2 = tmp_path / "sep_mid_diag.txt"
+    sep_cand2.mkdir()
+    sep_res_dir2.mkdir()
+    sep_req2 = tmp_path / "sep_mid.req.json"
+    sep_res2 = sep_res_dir2 / "extract.result.json"
+    sep_req2.write_text(json.dumps({
+        "runId": "run-sep-res-mid",
+        "candidateDir": str(sep_cand2),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    sep_mid_preload = tmp_path / "sep-res-mid-preload.mjs"
+    sep_mid_preload.write_text(
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "if (process.argv.includes('--publish-result-pinned')) {\n"
+        "  const origLink = fs.linkSync;\n"
+        "  const origClose = fs.closeSync;\n"
+        "  let linked = false;\n"
+        "  let fired = false;\n"
+        "  fs.linkSync = (...args) => {\n"
+        "    const r = origLink(...args);\n"
+        "    linked = true;\n"
+        "    return r;\n"
+        "  };\n"
+        "  fs.closeSync = (fd) => {\n"
+        "    const ret = origClose(fd);\n"
+        "    if (linked && !fired) {\n"
+        "      fired = true;\n"
+        "      if (!fs.existsSync('extract.result.json')) {\n"
+        "        throw new Error('expected_result_on_disk_before_pin_check');\n"
+        "      }\n"
+        "      try {\n"
+        "        fs.renameSync(process.env.TEST_SEP_RES_DIR2, process.env.TEST_SEP_RES_MOVED2);\n"
+        "        fs.mkdirSync(process.env.TEST_SEP_RES_DIR2);\n"
+        "      } catch (e) {\n"
+        "        fs.appendFileSync(process.env.TEST_SEP_DIAG2, 'RESULT_PIN_BLOCKED:' + e.code + '\\n');\n"
+        "      }\n"
+        "      try {\n"
+        "        fs.renameSync(process.env.TEST_SEP_CAND2, process.env.TEST_SEP_CAND_MOVED2);\n"
+        "        fs.mkdirSync(process.env.TEST_SEP_CAND2);\n"
+        "      } catch (e) {\n"
+        "        fs.appendFileSync(process.env.TEST_SEP_DIAG2, 'CAND_PIN_BLOCKED:' + e.code + '\\n');\n"
+        "      }\n"
+        "      throw Object.assign(new Error('unsafe_path'), { code: 'unsafe_path' });\n"
+        "    }\n"
+        "    return ret;\n"
+        "  };\n"
+        "  syncBuiltinESMExports();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rc_sep_mid, _, err_sep_mid = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(sep_req2), "--result", str(sep_res2)],
+        wp_dir,
+        {
+            **env,
+            "NODE_OPTIONS": f"--import={sep_mid_preload.as_uri()}",
+            "TEST_SEP_RES_DIR2": str(sep_res_dir2),
+            "TEST_SEP_RES_MOVED2": str(sep_res_moved2),
+            "TEST_SEP_CAND2": str(sep_cand2),
+            "TEST_SEP_CAND_MOVED2": str(sep_cand_moved2),
+            "TEST_SEP_DIAG2": str(sep_diag2),
+        },
+    )
+    assert rc_sep_mid == 21 and "unsafe_path" in err_sep_mid, (rc_sep_mid, err_sep_mid)
+    if os.name == "nt":
+        diag_text = sep_diag2.read_text(encoding="utf-8") if sep_diag2.exists() else ""
+        assert "RESULT_PIN_BLOCKED:EBUSY" in diag_text and not sep_res_moved2.exists(), diag_text
+        assert "CAND_PIN_BLOCKED:EBUSY" in diag_text and not sep_cand_moved2.exists(), diag_text
+    sep_res_dir2.rename(sep_res_post_moved2)
+    sep_cand2.rename(sep_cand_post_moved2)
+    assert sep_res_post_moved2.is_dir() and not sep_res_dir2.exists() and list(sep_res_post_moved2.iterdir()) == []
+    assert sep_cand_post_moved2.is_dir() and not sep_cand2.exists() and list(sep_cand_post_moved2.iterdir()) == []
+    if sep_res_moved2.exists():
+        assert list(sep_res_moved2.iterdir()) == []
+    if sep_cand_moved2.exists():
+        assert list(sep_cand_moved2.iterdir()) == []
+
+    sep_cand3 = tmp_path / "sep_cand_exists"
+    sep_res_dir3 = tmp_path / "sep_res_exists"
+    sep_cand3.mkdir()
+    sep_res_dir3.mkdir()
+    sep_res3 = sep_res_dir3 / "extract.result.json"
+    sep_res3.write_text('{"sentinel":true}\n', encoding="utf-8")
+    sep_req3 = tmp_path / "sep_exists.req.json"
+    sep_req3.write_text(json.dumps({
+        "runId": "run-sep-res-exists",
+        "candidateDir": str(sep_cand3),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    rc_sep_ex, _, err_sep_ex = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(sep_req3), "--result", str(sep_res3)], wp_dir, env,
+    )
+    assert rc_sep_ex == 21 and "output_exists" in err_sep_ex, (rc_sep_ex, err_sep_ex)
+    assert sep_res3.read_text(encoding="utf-8") == '{"sentinel":true}\n'
+    assert list(sep_cand3.iterdir()) == []
+
+    # (4b)(iv) Child terminated by timeout (ETIMEDOUT) DURING staging fsync (before linkSync):
+    #          both result.dir (no .tmp/result.json) and candidateDir must be empty, and retry succeeds.
+    # (4b)(v)  Child terminated by timeout (ETIMEDOUT) AFTER result.json is already linked on disk:
+    #          parent recovery unlinks the orphaned result.json by (dev, ino) match, both dirs are empty,
+    #          and retrying the exact same request succeeds without output_exists.
+    # (4b)(vi) Hard-link unsupported (ENOTSUP): fail closed cleanly with publish_failed, zero residue
+    #          in either directory (never falls back to partial/untracked wx), and retry succeeds.
+    for phase in ("during_fsync", "after_link", "hardlink_unsupported"):
+        to_cand = tmp_path / f"sep_cand_to_{phase}"
+        to_res_dir = tmp_path / f"sep_res_to_{phase}"
+        to_diag = tmp_path / f"sep_diag_to_{phase}.txt"
+        to_cand.mkdir()
+        to_res_dir.mkdir()
+        to_req = tmp_path / f"sep_to_{phase}.req.json"
+        to_res = to_res_dir / "extract.result.json"
+        to_req.write_text(json.dumps({
+            "runId": f"run-sep-timeout-{phase}",
+            "candidateDir": str(to_cand),
+            "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+        }), encoding="utf-8")
+        to_preload = tmp_path / f"sep-to-{phase}-preload.mjs"
+        to_preload.write_text(
+            "import cp from 'node:child_process';\n"
+            "import fs from 'node:fs';\n"
+            "import { syncBuiltinESMExports } from 'node:module';\n"
+            "if (!process.argv.includes('--publish-result-pinned')) {\n"
+            "  const origSpawn = cp.spawnSync;\n"
+            "  cp.spawnSync = (cmd, args, opts) => {\n"
+            "    if (Array.isArray(args) && args.includes('--publish-result-pinned')) {\n"
+            "      return origSpawn(cmd, args, { ...opts, timeout: 400 });\n"
+            "    }\n"
+            "    return origSpawn(cmd, args, opts);\n"
+            "  };\n"
+            "  syncBuiltinESMExports();\n"
+            "} else if (process.env.TEST_TO_PHASE === 'during_fsync') {\n"
+            "  const origFsync = fs.fsyncSync;\n"
+            "  fs.fsyncSync = (fd) => {\n"
+            "    const r = origFsync(fd);\n"
+            "    fs.appendFileSync(process.env.TEST_TO_DIAG, 'STAGING_FSYNC_ENTERED:true\\n');\n"
+            "    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);\n"
+            "    return r;\n"
+            "  };\n"
+            "  syncBuiltinESMExports();\n"
+            "} else if (process.env.TEST_TO_PHASE === 'after_link') {\n"
+            "  const origLink = fs.linkSync;\n"
+            "  const origClose = fs.closeSync;\n"
+            "  let linked = false;\n"
+            "  let fired = false;\n"
+            "  fs.linkSync = (...args) => {\n"
+            "    const r = origLink(...args);\n"
+            "    linked = true;\n"
+            "    return r;\n"
+            "  };\n"
+            "  fs.closeSync = (fd) => {\n"
+            "    const r = origClose(fd);\n"
+            "    if (linked && !fired) {\n"
+            "      fired = true;\n"
+            "      fs.appendFileSync(\n"
+            "        process.env.TEST_TO_DIAG,\n"
+            "        'RESULT_ON_DISK_BEFORE_TIMEOUT:' + fs.existsSync('extract.result.json') + '\\n',\n"
+            "      );\n"
+            "      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);\n"
+            "    }\n"
+            "    return r;\n"
+            "  };\n"
+            "  syncBuiltinESMExports();\n"
+            "} else if (process.env.TEST_TO_PHASE === 'hardlink_unsupported') {\n"
+            "  fs.linkSync = () => {\n"
+            "    fs.appendFileSync(process.env.TEST_TO_DIAG, 'HARDLINK_ENOTSUP_INJECTED:true\\n');\n"
+            "    throw Object.assign(new Error('ENOTSUP'), { code: 'ENOTSUP' });\n"
+            "  };\n"
+            "  syncBuiltinESMExports();\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc_to, _, err_to = _run_node(
+            wp_dir / "scripts/extract_sign_run.mjs",
+            ["--request", str(to_req), "--result", str(to_res)],
+            wp_dir,
+            {
+                **env,
+                "NODE_OPTIONS": f"--import={to_preload.as_uri()}",
+                "TEST_TO_PHASE": phase,
+                "TEST_TO_DIAG": str(to_diag),
+            },
+        )
+        assert rc_to == 70 and "publish_failed" in err_to, (phase, rc_to, err_to)
+        diag_val = to_diag.read_text(encoding="utf-8") if to_diag.exists() else ""
+        if phase == "during_fsync":
+            assert "STAGING_FSYNC_ENTERED:true" in diag_val, diag_val
+        elif phase == "after_link":
+            assert "RESULT_ON_DISK_BEFORE_TIMEOUT:true" in diag_val, diag_val
+        else:
+            assert "HARDLINK_ENOTSUP_INJECTED:true" in diag_val, diag_val
+        assert list(to_res_dir.iterdir()) == [], (phase, list(to_res_dir.iterdir()))
+        assert list(to_cand.iterdir()) == [], (phase, list(to_cand.iterdir()))
+
+        # Retrying the exact same request must succeed cleanly with zero output_exists error.
+        rc_retry, _, err_retry = _run_node(
+            wp_dir / "scripts/extract_sign_run.mjs",
+            ["--request", str(to_req), "--result", str(to_res)],
+            wp_dir,
+            env,
+        )
+        assert rc_retry == 0, (phase, rc_retry, err_retry)
+        retry_doc = json.loads(to_res.read_text(encoding="utf-8"))
+        assert sorted(p.name for p in to_cand.iterdir()) == [
+            "approval.svg", "external.svg", "sections.svg", "sign_report.json",
+        ]
+        assert sorted(p.name for p in to_res_dir.iterdir()) == ["extract.result.json"]
+        assert set(retry_doc["outputs"].keys()) == {"sign_report", "chart_external", "chart_sections", "chart_approval"}
+
+    # (5) Request JSON > 2 MiB or growing concurrently during read MUST be rejected via readLocalFile snapshot check.
+    big_dir = tmp_path / "cand_big"
+    big_dir.mkdir()
+    big_req = tmp_path / "big.req.json"
+    big_res = tmp_path / "big.res.json"
+    big_req.write_bytes(b'{"runId":"r","candidateDir":"' + b'x' * (2 * 1024 * 1024 + 64) + b'"}')
+    rc_big, _, err_big = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs", ["--request", str(big_req), "--result", str(big_res)], wp_dir, env,
+    )
+    assert rc_big == 21 and "invalid_request_json" in err_big and not big_res.exists()
+
+    grow_req = tmp_path / "grow.req.json"
+    grow_res = tmp_path / "grow.res.json"
+    grow_req.write_text(json.dumps({
+        "runId": "run-grow", "candidateDir": str(big_dir),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    grow_preload = tmp_path / "grow-req-preload.mjs"
+    grow_preload.write_text(
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "const origReadSync = fs.readSync;\n"
+        "const targetStat = fs.lstatSync(process.env.TEST_GROW_REQ, { bigint: true });\n"
+        "let grew = false;\n"
+        "fs.readSync = (fd, ...rest) => {\n"
+        "  const n = origReadSync(fd, ...rest);\n"
+        "  if (!grew) {\n"
+        "    try {\n"
+        "      const st = fs.fstatSync(fd, { bigint: true });\n"
+        "      if (st.dev === targetStat.dev && st.ino === targetStat.ino) {\n"
+        "        grew = true;\n"
+        "        fs.appendFileSync(process.env.TEST_GROW_REQ, ' '.repeat(128));\n"
+        "      }\n"
+        "    } catch {}\n"
+        "  }\n"
+        "  return n;\n"
+        "};\n"
+        "syncBuiltinESMExports();\n",
+        encoding="utf-8",
+    )
+    rc_grow, _, err_grow = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(grow_req), "--result", str(grow_res)],
+        wp_dir,
+        {**env, "NODE_OPTIONS": f"--import={grow_preload.as_uri()}", "TEST_GROW_REQ": str(grow_req)},
+    )
+    assert rc_grow == 21 and "invalid_request_json" in err_grow and not list(big_dir.iterdir()) and not grow_res.exists()

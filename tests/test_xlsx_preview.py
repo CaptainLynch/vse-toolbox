@@ -92,3 +92,47 @@ def test_read_xlsx_preview_accepts_large_official_sheet_member(tmp_path: Path) -
     result = read_xlsx_preview(workbook, max_rows=2, max_columns=2)
 
     assert result.rows == [["Header", "Inline"], ["Value", "42"]]
+
+
+@pytest.mark.parametrize("bad_rels", [
+    (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target=""/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+        '</Relationships>'
+    ),
+    (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+        '</Relationships>'
+    ),
+])
+def test_read_xlsx_preview_rejects_empty_or_missing_first_sheet_target_without_swapping(
+    tmp_path: Path, bad_rels: str,
+) -> None:
+    workbook = tmp_path / "two-sheets-bad-first.xlsx"
+    wb_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets>'
+        '<sheet name="First" sheetId="1" r:id="rId1"/>'
+        '<sheet name="Second" sheetId="2" r:id="rId2"/>'
+        '</sheets></workbook>'
+    )
+    sheet2 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Sheet2Header</t></is></c></row>'
+        '</sheetData></worksheet>'
+    )
+    with ZipFile(workbook, "w") as archive:
+        archive.writestr("xl/workbook.xml", wb_xml)
+        archive.writestr("xl/_rels/workbook.xml.rels", bad_rels)
+        archive.writestr("xl/worksheets/sheet2.xml", sheet2)
+
+    with pytest.raises(XLSXPreviewError) as exc:
+        read_xlsx_preview(workbook)
+    assert exc.value.reason == xlsx_preview.REASON_CORRUPT_ZIP
