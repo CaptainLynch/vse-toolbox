@@ -3712,18 +3712,18 @@ def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
         "import fs from 'node:fs';\n"
         "import { syncBuiltinESMExports } from 'node:module';\n"
         "if (process.argv.includes('--publish-result-pinned')) {\n"
-        "  const origLink = fs.linkSync;\n"
+        "  const origOpen = fs.openSync;\n"
         "  const origClose = fs.closeSync;\n"
-        "  let linked = false;\n"
+        "  let readVerifyFd = null;\n"
         "  let fired = false;\n"
-        "  fs.linkSync = (...args) => {\n"
-        "    const r = origLink(...args);\n"
-        "    linked = true;\n"
-        "    return r;\n"
+        "  fs.openSync = (p, flags, ...rest) => {\n"
+        "    const fd = origOpen(p, flags, ...rest);\n"
+        "    if (p === 'extract.result.json' && flags === 'r') readVerifyFd = fd;\n"
+        "    return fd;\n"
         "  };\n"
         "  fs.closeSync = (fd) => {\n"
         "    const ret = origClose(fd);\n"
-        "    if (linked && !fired) {\n"
+        "    if (!fired && readVerifyFd !== null && fd === readVerifyFd) {\n"
         "      fired = true;\n"
         "      if (!fs.existsSync('extract.result.json')) {\n"
         "        throw new Error('expected_result_on_disk_before_pin_check');\n"
@@ -3795,14 +3795,14 @@ def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
     assert sep_res3.read_text(encoding="utf-8") == '{"sentinel":true}\n'
     assert list(sep_cand3.iterdir()) == []
 
-    # (4b)(iv) Child terminated by timeout (ETIMEDOUT) DURING staging fsync (before linkSync):
-    #          both result.dir (no .tmp/result.json) and candidateDir must be empty, and retry succeeds.
-    # (4b)(v)  Child terminated by timeout (ETIMEDOUT) AFTER result.json is already linked on disk:
-    #          parent recovery unlinks the orphaned result.json by (dev, ino) match, both dirs are empty,
-    #          and retrying the exact same request succeeds without output_exists.
-    # (4b)(vi) Hard-link unsupported (ENOTSUP): fail closed cleanly with publish_failed, zero residue
-    #          in either directory (never falls back to partial/untracked wx), and retry succeeds.
-    for phase in ("during_fsync", "after_link", "hardlink_unsupported"):
+    # (4b)(iv) Abnormal child termination DURING fsyncSync (after CREATED_RES emitted):
+    #          parent recovery unlinks result.json by exact (dev, ino), both dirs empty, retry succeeds.
+    # (4b)(v)  Abnormal child termination AFTER result.json is written, verified, and closed:
+    #          parent recovery unlinks result.json by exact (dev, ino), both dirs empty, retry succeeds.
+    # (4b)(vi) Concurrent in-place content tamper of result.json right after write close:
+    #          verifyFileIdentityAndDigest catches mismatch, child unlinks tampered file (same dev/ino),
+    #          parent rolls back candidates, both dirs empty, and retry succeeds cleanly.
+    for phase in ("kill_during_fsync", "kill_after_verify", "tamper_in_place"):
         to_cand = tmp_path / f"sep_cand_to_{phase}"
         to_res_dir = tmp_path / f"sep_res_to_{phase}"
         to_diag = tmp_path / f"sep_diag_to_{phase}.txt"
@@ -3811,62 +3811,69 @@ def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
         to_req = tmp_path / f"sep_to_{phase}.req.json"
         to_res = to_res_dir / "extract.result.json"
         to_req.write_text(json.dumps({
-            "runId": f"run-sep-timeout-{phase}",
+            "runId": f"run-sep-rec-{phase}",
             "candidateDir": str(to_cand),
             "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
         }), encoding="utf-8")
         to_preload = tmp_path / f"sep-to-{phase}-preload.mjs"
         to_preload.write_text(
-            "import cp from 'node:child_process';\n"
             "import fs from 'node:fs';\n"
             "import { syncBuiltinESMExports } from 'node:module';\n"
-            "if (!process.argv.includes('--publish-result-pinned')) {\n"
-            "  const origSpawn = cp.spawnSync;\n"
-            "  cp.spawnSync = (cmd, args, opts) => {\n"
-            "    if (Array.isArray(args) && args.includes('--publish-result-pinned')) {\n"
-            "      return origSpawn(cmd, args, { ...opts, timeout: 400 });\n"
-            "    }\n"
-            "    return origSpawn(cmd, args, opts);\n"
-            "  };\n"
-            "  syncBuiltinESMExports();\n"
-            "} else if (process.env.TEST_TO_PHASE === 'during_fsync') {\n"
-            "  const origFsync = fs.fsyncSync;\n"
-            "  fs.fsyncSync = (fd) => {\n"
-            "    const r = origFsync(fd);\n"
-            "    fs.appendFileSync(process.env.TEST_TO_DIAG, 'STAGING_FSYNC_ENTERED:true\\n');\n"
-            "    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);\n"
-            "    return r;\n"
-            "  };\n"
-            "  syncBuiltinESMExports();\n"
-            "} else if (process.env.TEST_TO_PHASE === 'after_link') {\n"
-            "  const origLink = fs.linkSync;\n"
-            "  const origClose = fs.closeSync;\n"
-            "  let linked = false;\n"
-            "  let fired = false;\n"
-            "  fs.linkSync = (...args) => {\n"
-            "    const r = origLink(...args);\n"
-            "    linked = true;\n"
-            "    return r;\n"
-            "  };\n"
-            "  fs.closeSync = (fd) => {\n"
-            "    const r = origClose(fd);\n"
-            "    if (linked && !fired) {\n"
-            "      fired = true;\n"
-            "      fs.appendFileSync(\n"
-            "        process.env.TEST_TO_DIAG,\n"
-            "        'RESULT_ON_DISK_BEFORE_TIMEOUT:' + fs.existsSync('extract.result.json') + '\\n',\n"
-            "      );\n"
-            "      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);\n"
-            "    }\n"
-            "    return r;\n"
-            "  };\n"
-            "  syncBuiltinESMExports();\n"
-            "} else if (process.env.TEST_TO_PHASE === 'hardlink_unsupported') {\n"
-            "  fs.linkSync = () => {\n"
-            "    fs.appendFileSync(process.env.TEST_TO_DIAG, 'HARDLINK_ENOTSUP_INJECTED:true\\n');\n"
-            "    throw Object.assign(new Error('ENOTSUP'), { code: 'ENOTSUP' });\n"
-            "  };\n"
-            "  syncBuiltinESMExports();\n"
+            "if (process.argv.includes('--publish-result-pinned')) {\n"
+            "  if (process.env.TEST_TO_PHASE === 'kill_during_fsync') {\n"
+            "    const origFsync = fs.fsyncSync;\n"
+            "    fs.fsyncSync = (fd) => {\n"
+            "      const r = origFsync(fd);\n"
+            "      fs.appendFileSync(process.env.TEST_TO_DIAG, 'FSYNC_KILL_ENTERED:true\\n');\n"
+            "      process.kill(process.pid, 'SIGKILL');\n"
+            "      return r;\n"
+            "    };\n"
+            "    syncBuiltinESMExports();\n"
+            "  } else if (process.env.TEST_TO_PHASE === 'kill_after_verify') {\n"
+            "    const origOpen = fs.openSync;\n"
+            "    const origClose = fs.closeSync;\n"
+            "    let readVerifyFd = null;\n"
+            "    let fired = false;\n"
+            "    fs.openSync = (p, flags, ...rest) => {\n"
+            "      const fd = origOpen(p, flags, ...rest);\n"
+            "      if (p === 'extract.result.json' && flags === 'r') readVerifyFd = fd;\n"
+            "      return fd;\n"
+            "    };\n"
+            "    fs.closeSync = (fd) => {\n"
+            "      const r = origClose(fd);\n"
+            "      if (!fired && readVerifyFd !== null && fd === readVerifyFd) {\n"
+            "        fired = true;\n"
+            "        fs.appendFileSync(\n"
+            "          process.env.TEST_TO_DIAG,\n"
+            "          'RESULT_ON_DISK_BEFORE_KILL:' + fs.existsSync('extract.result.json') + '\\n',\n"
+            "        );\n"
+            "        process.kill(process.pid, 'SIGKILL');\n"
+            "      }\n"
+            "      return r;\n"
+            "    };\n"
+            "    syncBuiltinESMExports();\n"
+            "  } else if (process.env.TEST_TO_PHASE === 'tamper_in_place') {\n"
+            "    const origOpen = fs.openSync;\n"
+            "    const origClose = fs.closeSync;\n"
+            "    let writeFd = null;\n"
+            "    let tampered = false;\n"
+            "    fs.openSync = (p, flags, ...rest) => {\n"
+            "      const fd = origOpen(p, flags, ...rest);\n"
+            "      if (p === 'extract.result.json' && flags === 'wx') writeFd = fd;\n"
+            "      return fd;\n"
+            "    };\n"
+            "    fs.closeSync = (fd) => {\n"
+            "      const r = origClose(fd);\n"
+            "      if (!tampered && writeFd !== null && fd === writeFd) {\n"
+            "        tampered = true;\n"
+            "        const tfd = origOpen('extract.result.json', 'r+');\n"
+            "        try { fs.writeSync(tfd, Buffer.from('{\"tampered\":1}'), 0, 14, 0); } finally { origClose(tfd); }\n"
+            "        fs.appendFileSync(process.env.TEST_TO_DIAG, 'TAMPER_IN_PLACE_DONE:true\\n');\n"
+            "      }\n"
+            "      return r;\n"
+            "    };\n"
+            "    syncBuiltinESMExports();\n"
+            "  }\n"
             "}\n",
             encoding="utf-8",
         )
@@ -3883,12 +3890,12 @@ def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
         )
         assert rc_to == 70 and "publish_failed" in err_to, (phase, rc_to, err_to)
         diag_val = to_diag.read_text(encoding="utf-8") if to_diag.exists() else ""
-        if phase == "during_fsync":
-            assert "STAGING_FSYNC_ENTERED:true" in diag_val, diag_val
-        elif phase == "after_link":
-            assert "RESULT_ON_DISK_BEFORE_TIMEOUT:true" in diag_val, diag_val
+        if phase == "kill_during_fsync":
+            assert "FSYNC_KILL_ENTERED:true" in diag_val, diag_val
+        elif phase == "kill_after_verify":
+            assert "RESULT_ON_DISK_BEFORE_KILL:true" in diag_val, diag_val
         else:
-            assert "HARDLINK_ENOTSUP_INJECTED:true" in diag_val, diag_val
+            assert "TAMPER_IN_PLACE_DONE:true" in diag_val, diag_val
         assert list(to_res_dir.iterdir()) == [], (phase, list(to_res_dir.iterdir()))
         assert list(to_cand.iterdir()) == [], (phase, list(to_cand.iterdir()))
 
@@ -3906,6 +3913,63 @@ def test_r81_wp_single_read_stdin_and_candidate_dir_identity_reverify(tmp_path):
         ]
         assert sorted(p.name for p in to_res_dir.iterdir()) == ["extract.result.json"]
         assert set(retry_doc["outputs"].keys()) == {"sign_report", "chart_external", "chart_sections", "chart_approval"}
+
+    # (4b)(vii) Concurrent external inode replacement of result.json during verify:
+    #           publish fails closed, rolls back all 4 candidate files, and preserves the external replacement
+    #           (never deletes another process's file).
+    rep_cand = tmp_path / "sep_cand_ext_rep"
+    rep_res_dir = tmp_path / "sep_res_ext_rep"
+    rep_moved = tmp_path / "sep_res_orig_moved.json"
+    rep_cand.mkdir()
+    rep_res_dir.mkdir()
+    rep_req = tmp_path / "sep_ext_rep.req.json"
+    rep_res = rep_res_dir / "extract.result.json"
+    rep_req.write_text(json.dumps({
+        "runId": "run-sep-ext-rep",
+        "candidateDir": str(rep_cand),
+        "input": {"inputValues": {"project": "DEMO-A", "business_date": "2026-11-24", "data_source_mode": "fixture"}},
+    }), encoding="utf-8")
+    rep_preload = tmp_path / "sep-ext-rep-preload.mjs"
+    rep_preload.write_text(
+        "import fs from 'node:fs';\n"
+        "import { syncBuiltinESMExports } from 'node:module';\n"
+        "if (process.argv.includes('--publish-result-pinned')) {\n"
+        "  const origOpen = fs.openSync;\n"
+        "  const origClose = fs.closeSync;\n"
+        "  let writeFd = null;\n"
+        "  let replaced = false;\n"
+        "  fs.openSync = (p, flags, ...rest) => {\n"
+        "    const fd = origOpen(p, flags, ...rest);\n"
+        "    if (p === 'extract.result.json' && flags === 'wx') writeFd = fd;\n"
+        "    return fd;\n"
+        "  };\n"
+        "  fs.closeSync = (fd) => {\n"
+        "    const r = origClose(fd);\n"
+        "    if (!replaced && writeFd !== null && fd === writeFd) {\n"
+        "      replaced = true;\n"
+        "      fs.renameSync('extract.result.json', process.env.TEST_REP_MOVED);\n"
+        "      fs.writeFileSync('extract.result.json', '{\"external\":true}\\n', 'utf-8');\n"
+        "    }\n"
+        "    return r;\n"
+        "  };\n"
+        "  syncBuiltinESMExports();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rc_rep, _, err_rep = _run_node(
+        wp_dir / "scripts/extract_sign_run.mjs",
+        ["--request", str(rep_req), "--result", str(rep_res)],
+        wp_dir,
+        {
+            **env,
+            "NODE_OPTIONS": f"--import={rep_preload.as_uri()}",
+            "TEST_REP_MOVED": str(rep_moved),
+        },
+    )
+    assert rc_rep == 70 and "publish_failed" in err_rep, (rc_rep, err_rep)
+    assert list(rep_cand.iterdir()) == []
+    assert rep_res.read_text(encoding="utf-8") == '{"external":true}\n'
+    assert rep_moved.is_file()
 
     # (5) Request JSON > 2 MiB or growing concurrently during read MUST be rejected via readLocalFile snapshot check.
     big_dir = tmp_path / "cand_big"

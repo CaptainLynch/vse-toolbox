@@ -492,8 +492,7 @@ function unlinkCreatedEntries(entries) {
   }
 }
 
-const TMP_RESULT_NAME_RE = /^\.vse-res-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
-const CHILD_ID_RE = /^CREATED_TMP:(\d+):(\d+)$/;
+const CHILD_RES_ID_RE = /^CREATED_RES:(\d+):(\d+)$/;
 
 function emitChildLine(line) {
   const buf = Buffer.from(line + '\n', 'utf-8');
@@ -504,7 +503,7 @@ function emitChildLine(line) {
 }
 
 function parseChildResultStdout(stdoutText) {
-  let tmpId = null;
+  let resId = null;
   let ok = false;
   let errCode = '';
   for (const rawLine of String(stdoutText || '').split(/\r?\n/)) {
@@ -518,15 +517,15 @@ function parseChildResultStdout(stdoutText) {
       errCode = line.slice(4).trim();
       continue;
     }
-    const match = CHILD_ID_RE.exec(line);
+    const match = CHILD_RES_ID_RE.exec(line);
     if (match) {
-      tmpId = { dev: BigInt(match[1]), ino: BigInt(match[2]) };
+      resId = { dev: BigInt(match[1]), ino: BigInt(match[2]) };
     }
   }
-  return { tmpId, ok, errCode };
+  return { resId, ok, errCode };
 }
 
-function unlinkRecoveredFile(fileName, allowedIds, allowUnreported, dirInfo) {
+function unlinkRecoveredFile(fileName, expectedId, dirInfo) {
   const delays = [0, ...RENAME_DELAYS_MS];
   for (let i = 0; i < delays.length; i++) {
     if (delays[i] > 0) sleepForRename(delays[i]);
@@ -540,12 +539,7 @@ function unlinkRecoveredFile(fileName, allowedIds, allowUnreported, dirInfo) {
       if (isMissingEntry(err)) return;
       throw err;
     }
-    if (!current.isFile() || current.isSymbolicLink()) return;
-    if (allowedIds.length > 0) {
-      if (!allowedIds.some((id) => sameIdentity(id, current))) return;
-    } else if (!allowUnreported) {
-      return;
-    }
+    if (!current.isFile() || current.isSymbolicLink() || !sameIdentity(expectedId, current)) return;
     try {
       unlinkSync(fileName);
       return;
@@ -560,23 +554,14 @@ function unlinkRecoveredFile(fileName, allowedIds, allowUnreported, dirInfo) {
 }
 
 function recoverFailedSeparateResult(result, recovery) {
-  if (!recovery || !result) return;
+  if (!recovery?.resId || !result) return;
   try {
     process.chdir(result.dir.resolved);
     const dotStat = lstatSync('.', { bigint: true });
     if (!dotStat.isDirectory() || !sameIdentity(result.dir.stat, dotStat)) return;
     assertSameDirectory(result.dir);
-    // Always remove our unique staging tmpName (matching tmpId if reported, or if killed right before CREATED_TMP).
-    unlinkRecoveredFile(
-      recovery.tmpName,
-      recovery.tmpId ? [recovery.tmpId] : [],
-      !recovery.tmpId,
-      result.dir,
-    );
-    // Remove result.name ONLY when its (dev, ino) matches our child's hard-linked staging file identity.
-    if (recovery.tmpId) {
-      unlinkRecoveredFile(result.name, [recovery.tmpId], false, result.dir);
-    }
+    // Remove result.name ONLY when its (dev, ino) matches the fd-bound file our child created.
+    unlinkRecoveredFile(result.name, recovery.resId, result.dir);
   } catch {
     /* result.dir unavailable or replaced during recovery; never touch replacement directory */
   }
@@ -624,15 +609,16 @@ function readBoundedStdin(maxBytes) {
 }
 
 function publishResultPinned(result, candidateDirInfo) {
-  const tmpName = `.vse-res-${randomUUID()}.tmp`;
   const payload = JSON.stringify({
     resultDir: serializeDirInfo(result.dir),
     candidateDir: serializeDirInfo(candidateDirInfo),
     name: result.name,
-    tmpName,
     sha256: sha256(result.buf),
     contentB64: result.buf.toString('base64'),
   });
+  // No self-inflicted timeout kill: matches in-process same-dir publication so the child always completes
+  // its own fd-bound rollback on any I/O or verification error; CREATED_RES still enables parent recovery
+  // if the child is terminated externally after creation.
   const proc = spawnSync(
     process.execPath,
     [fileURLToPath(import.meta.url), '--publish-result-pinned'],
@@ -642,12 +628,11 @@ function publishResultPinned(result, candidateDirInfo) {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      timeout: 30_000,
       maxBuffer: 1024 * 1024,
     },
   );
   const parsed = parseChildResultStdout(proc.stdout);
-  const recovery = { tmpName, tmpId: parsed.tmpId };
+  const recovery = { resId: parsed.resId };
   if (proc.error) {
     const code = UNSAFE_DIR_ERRORS.has(proc.error.code) ? 'unsafe_path' : 'publish_failed';
     throw Object.assign(codedError(code), { separateResultRecovery: recovery });
@@ -668,8 +653,6 @@ function runPinnedResultPublisher() {
     const resultDir = deserializeDirInfo(req.resultDir);
     const candidateDir = deserializeDirInfo(req.candidateDir);
     assertSafeFileName(req.name, null);
-    assertSafeFileName(req.tmpName, null);
-    if (!TMP_RESULT_NAME_RE.test(req.tmpName)) throw codedError('unsafe_path');
     if (typeof req.contentB64 !== 'string' || typeof req.sha256 !== 'string') {
       throw codedError('publish_failed');
     }
@@ -686,32 +669,11 @@ function runPinnedResultPublisher() {
     assertSameDirectory(resultDir);
     assertSameDirectory(candidateDir);
 
-    // Fail fast if result.name already exists before staging tmpName.
-    try {
-      lstatSync(req.name, { bigint: true });
-      throw codedError('EEXIST');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-
-    // Stage complete verified bytes in unique tmpName, emit (dev, ino) before write/fsync, then hard-link
-    // into req.name so callers never see partial bytes and parent can recover even if child is SIGKILL/timeout-killed.
-    const tmpOwner = writeExclusiveVerified(req.tmpName, buf, req.sha256, created, (owner) => {
-      emitChildLine(`CREATED_TMP:${owner.dev}:${owner.ino}`);
+    // Publish directly via O_CREAT|O_EXCL ('wx') bound to the opened fd (zero staging-path TOCTOU,
+    // rejects pre-existing target with EEXIST, matches candidate & same-dir result semantics).
+    writeExclusiveVerified(req.name, buf, req.sha256, created, (owner) => {
+      emitChildLine(`CREATED_RES:${owner.dev}:${owner.ino}`);
     });
-    assertSameDirectory(resultDir);
-    assertSameDirectory(candidateDir);
-
-    // Atomically publish via hard-link (fails with EEXIST without overwriting, shares exact tmpOwner (dev, ino),
-    // and never exposes partial bytes). If hard-linking is unavailable, fail closed and roll back cleanly.
-    linkSync(req.tmpName, req.name);
-    const resOwner = {
-      path: req.name, dev: tmpOwner.dev, ino: tmpOwner.ino, bytes: tmpOwner.bytes, sha256: tmpOwner.sha256,
-    };
-    created.push(resOwner);
-    unlinkSync(req.tmpName);
-    created.shift();
-    verifyFileIdentityAndDigest(resOwner, resOwner.bytes, resOwner.sha256);
     assertSameDirectory(resultDir);
     assertSameDirectory(candidateDir);
     emitChildLine('OK');
