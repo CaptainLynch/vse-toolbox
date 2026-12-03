@@ -1,5 +1,13 @@
 # Recovery Notes
 
+## 2026-12-03 — IDC AI Pro r8.1 OOXML 包根解析、双目录发布固定与超时强杀恢复根因
+
+- **标准 `openpyxl` 工作簿采用 OPC 包根关系 `/xl/worksheets/sheet1.xml`**：`services/xlsx_preview.py:_relationship_target` 此前仅允许相对 `xl/` 路径（`worksheets/sheet1.xml`），导致 `openpyxl` 生成的标准 47 列 TDC/iBOM 明文工作簿被误判越界返回 `21 / invalid_table`、48 列汇总表丢失定向提示。已改为支持包根 `/xl/` 规范化并校验目标严格留在 ZIP `xl/` 内，同时 `_read_sheet_names_and_paths` 对空 `name`/`r:id`/`Target` fail-closed 抛 `REASON_CORRUPT_ZIP` 防止静默串表。
+- **48 列汇总表精确识别不得截断或忽略无缓存公式**：首行表头检测不能依赖 `max_columns=64` 的预览切片（第 65 列非空会漏检）或仅看 `<v>`（无缓存 `<f>` 公式会被误判为空白）。新增 `read_xlsx_header_row_bytes(max_columns=48)` 扫完整个首行，只要第 49+ 列存在非空白文本或 `<f>` 公式节点即标记 `has_extra_nonblank=True`，仅严格 48 列且完全匹配汇总表头时附加 `batch-export` 提示。
+- **Windows NTFS 目录固定不得依赖 `openSync`/`opendirSync`/锁文件**：libuv 在 Windows 下打开常规文件与目录句柄均默认携带 `FILE_SHARE_DELETE`，锁文件既可被移走以解锁父目录改名，还存在 `closeSync`→`unlinkSync` 清理窗口。正确做法是**不建任何锁文件**，由 OS 进程 CWD 句柄（`process.chdir` 调用 Win32 `SetCurrentDirectory`，不含 `FILE_SHARE_DELETE`）固定目录，并以裸相对文件名读写与回滚（POSIX 下 `.` 同样绑定原目录 inode）。
+- **独立 `--result` 目录并发改名与 30s 超时强杀恢复**：单一进程只有一个 CWD，切到 `result.dir` 会解绑 `candidateDir`。改为父进程始终固定 `candidateDir`，子进程（`vse_runtime.mjs --publish-result-pinned`）以独立 OS CWD 固定 `result.dir`；先写入父进程预生成的唯一 UUID 暂存文件 `.vse-res-<uuid>.tmp` 并在 `write`/`fsync` 前直写无缓冲 `CREATED_TMP:<dev>:<ino>`，再通过唯一原子路径 `linkSync` 转正为 `result.name`（绝不回退到非原子 `wx`，硬链接不可用直接 fail-closed 回滚）。子进程若被 30s `ETIMEDOUT` 强杀，父进程先清理候选目录再按 `(dev, ino)` 精准回收 `result.dir`，确保两目录零残留、不误删预存 `result.json` 且原请求可直接重试。
+- **单测 ESM preload 陷阱补充**：在 `--import` preload 中钩住子进程 `fs.closeSync` 时不可用固定计数（Node ESM 加载器本身会先调用 `closeSync`）；应先钩 `fs.linkSync` 置位后再拦截随后的 `fs.closeSync`。
+
 ## 2026-12-02 — IDC AI Pro r8 双源合并、外置配置与零额度手操工具实测边界
 
 - **v2 协议隔离与防静默降级**：双源参数（`--tdc-*`）、外置配置（`--config-dir`）与严格八件出图门禁（`--require-full-bundle`）一律要求显式 `--response-schema 2.0`；未传时在读取任何文件前即以 v1 `21 / invalid_arguments` + stderr `IDC_INPUT_ERROR: response_schema_required` 阻断，确保 `schemas/agent_cli_aipro_v1.schema.json` 契约零破坏。

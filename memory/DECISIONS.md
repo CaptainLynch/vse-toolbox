@@ -5,6 +5,15 @@ delete. Per-plan rulings stay in their SDD ledger (`.superpowers/sdd/…`, local
 and get promoted here once they prove durable. Newest first. Keep entries
 short: decision, why, cost if violated, source pointer.
 
+## 2026-12-03 — IDC AI Pro r8.1 官方导出工作包协作边界（路线 A 定案）与发布原子加固
+
+- **决定 A（采用路线 A 松耦合交接，否决路线 C 兼容 48 列汇总表，暂缓路线 B）**：官方新建导出工作包 `digital-model-review-export`（v1.0.0）与 `vse-sign-daily-digest` 之间**只交接 Stage 1 原始 47 列导出件**（双源分别挂入 `report_file`=iBOM 与 `tdc_report_file`=TDC 并显式绑定业务日）。永久拒绝直接兼容 Stage 2 的 48 列汇总表（首列被改名“实例号”且手删 48 列会被误认 TDC；三元组首行去重不可逆丢失同单多行字段与原文件哈希）；仅在严格命中 48 列汇总表头时维持 `21 / invalid_table` 并附加定向提示。路线 B（直接内嵌或上游连接器强耦合）延后至 `C1-5c` 宿主真机签收后再评估。
+- **决定 B（WorkPackage 宿主协议显式对齐，v1 Schema 继续零改动）**：`workpackage.json` 的 `deliverables[].path` 一律采用裸文件名（无 `output/` 前缀），`stages[0].inputs` 显式列出 13 项表单字段；阶段结果写出 `outputs[role] = absPath`、标量迁至 `metrics` 并保留 `artifacts`；`priorArtifacts[].path` 开放安全 `candidateDir` 相对路径但坚持 `stageId`/`sha256`/`runId` 全核对、禁止扫目录与重解析点逃逸；包装器单次有界读入请求（复用 `readLocalFile` 2 MiB 预算）并经 `--request -` stdin 管道传 Python 消除双读串单。
+- **决定 C（双目录 OS CWD 同步固定 + 纯硬链接原子转正，移除非原子回退）**：`publishStageFiles` 严禁在目标目录创建锁文件；`candidateDir` 由父进程 OS CWD 固定，独立 `result.dir` 由子进程 `--publish-result-pinned` 以独立 OS CWD 同步固定，先写唯一 UUID 暂存文件并提前无缓冲上报 `CREATED_TMP:<dev>:<ino>`，仅经 `linkSync` 原子转正（拒绝覆盖且调用方不可见半截文件；硬链接不可用时直接 fail-closed 回滚，绝不回退非原子 `wx`），父进程超时/强杀恢复严格按 `(dev, ino)` 清理。
+- **为什么**：确保与官方导出工作包协作时不破坏 r8 双源冲突核验与行级审计数完整度，同时消除 `openpyxl` 包根关系拒识、请求双读串单、双目录并发改名残件与超时强杀后留脏 `result.json` 阻断重试等安全与可靠性缺口。
+- **违反代价**：手删 48 列引发来源误判与静默丢单；`openpyxl` 导出的明文 47 列文件无法导入；并发改名或子进程超时留下引用已撤回成品的 `result.json` 并导致重试命中 `output_exists`。
+- **来源**：Codex Astra 架构评审与 Round 1–6 独立代码复审（2026-12-03；Round 7 因 OpenAI 额度上限按 `AGENTS.md` 不切 provider 由主控独立复核放行）、`87feab2` 源码提交与 533 passed / 双包 205 文件解包冒烟证据。
+
 ## 2026-12-02 — IDC AI Pro r8 双源离线合并、桌面外配置维护与零额度本地手操工具裁决（Astra 定案）
 
 - **决定 A（v1 零改动 + v2 显式协议隔离）**：`schemas/agent_cli_aipro_v1.schema.json` 严禁修改；双源合并、外置只读配置与严格 8 件套出图门禁全部走 `schemas/agent_cli_aipro_v2.schema.json`（须显式传 `--response-schema 2.0`）。单源旧路径与 r6/r7 台账完全向后兼容。
