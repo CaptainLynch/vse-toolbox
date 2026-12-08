@@ -348,7 +348,12 @@ const path = require('node:path');
 const dst = path.resolve(process.argv[1]);
 const withBom = process.argv[2] === '1';
 const dlp = Buffer.from('17da5fa01633cd9abc5b6cbf14aa1e33', 'hex');
-const b64 = fs.readFileSync(0, 'ascii').replace(/\s+/g, '');
+const raw = fs.readFileSync(0);
+const b64Start = raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? 3 : 0;
+const b64 = raw.subarray(b64Start).toString('ascii').replace(/\s+/g, '');
+if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) {
+  throw new Error('Invalid base64 payload received on stdin');
+}
 const body = Buffer.from(b64, 'base64');
 const payload = withBom && !(body.length >= 3 && body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf)
   ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body])
