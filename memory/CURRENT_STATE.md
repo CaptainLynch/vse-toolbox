@@ -17,11 +17,15 @@
   - `services/deliverable_form_analysis/`：保留 `TDC_SYNC_EXCLUDED_STATUSES`（不含「取消」，SOR 口径不变）与 `DATA_MODEL_SYNC_EXCLUDED_STATUSES`（数模剔除「取消」）分离定义，并保留 `physical_cost_metrics` / `project_read_rows` / `links.instance_key`；
   - `tests/test_sign_daily_ibom_source.py`：并集保留 `refactor/ux-v2`（一键生成双源计数、目录防探测）与 `feat/company-ai-agent`（iBOM 多行签署冲突、基线长周期/数字状态门禁、`sourceSystem` 往返）全部用例。
 
-**2026-12-08 P0′ G3 三项现场缺陷收尾摘要（已随 `aa21a3c` 合入）**：
-1. `tools/aipro/p0_templates/run_p0_smoke.ps1`：移除 PowerShell `Copy-Item` / `.NET System.IO.File` 写盘，统一由受管 `$NodeExe` 明文复制/写盘并校验无 16B DLP 容器头；
+**2026-12-08 P0′ G3 与集成验证收尾摘要**：
+1. `tools/aipro/p0_templates/run_p0_smoke.ps1`：移除 PowerShell `Copy-Item` / `.NET System.IO.File` 写盘，统一由受管 `$NodeExe` 明文复制/写盘并校验无 16B DLP 容器头；集成回归进一步捕获并修复 UTF-8 控制台（`chcp 65001`）下 PowerShell 5.1 管道向 Node stdin 注入 3 字节 BOM 导致 Base64 位移的缺陷（`1c47f3d`，剥离 BOM 并严校验 Base64 格式）；
 2. `tools/aipro/runtime/{db,sign_daily_service}.mjs`：7 处 `createPrivateTempDir()` 切换规范化长路径 `.real`（根治 Windows 8.3 短名 `%TEMP%` 误报 `E_UNSAFE_PATH`），并修复 Windows WAL 并发开库只读降级；
-3. `tools/aipro/runtime/session_bridge.mjs`：兼容 `connectors-user/<site>/credentials.json` 非空 `cookies` 对象/数组形态（`authExpired === true` 判无效），披露 `missingCredentials` / `missingCredentialSites` / `unsafePasswordSites`（`tokenValuesExposed` 恒为 `0`）。
-4. 2026-12-08 确定性双分发包（两次构建 SHA-256 逐字节一致，78/78 `MANIFEST.sha256.txt` 双向匹配）：
+3. `tools/aipro/runtime/session_bridge.mjs`：兼容 `connectors-user/<site>/credentials.json` 非空 `cookies` 对象/数组形态（`authExpired === true` 判无效），披露 `missingCredentials` / `missingCredentialSites` / `unsafePasswordSites`（`tokenValuesExposed` 恒为 `0`）；
+4. **集成全量验证证据（干净隔离 worktree，提交 `1c47f3d`）**：
+   - 合并焦点回归（7 文件）：`378 passed, 0 failed`（exit `0`）；AI Pro / Agent CLI 套件（8 文件）：`281 passed, 0 failed`（exit `0`）；
+   - 全量仓库回归（`python -B -m pytest -p no:cacheprovider tests/ -q`）：**`4987 passed, 2 skipped, 0 failed`**（20m54s，exit `0`，日志 `.runtime/integration-full-pytest-1c47f3d.log`）；
+   - `python tools/generate_project_map.py --check` / `flake8`（9 冲突与 TIR 文件，顺手清理 `test_plugin_tir_report.py:103` F541） / `node --check`（9 个 `runtime/*.mjs`）均 exit `0`；`schemas/agent_cli_aipro_v1.schema.json`、`web/app.py`、`core/db_manager.py` 无越界改动。
+5. 2026-12-08 确定性双分发包（`aa21a3c` 构建基线；若需携带 `1c47f3d` 的 UTF-8 控制台冒烟修复，重跑 `tools/build_aipro_p0_runtime.py` 即可）：
    - 正式生产包：`dist/aipro-p0/vse-aipro-p0-runtime-20261208.zip`（`451,463` B，SHA-256 `0a49cebddc33716fde0a4e3b66e5633ab4ecdcf714ddb4ba836059b9d778ec7e`）
    - 脱敏联调包：`dist/aipro-p0/vse-aipro-p0-sanitized-20261208.zip`（`446,079` B，SHA-256 `0d53422a3eee859c93147d95d89fea0f4603df4ce9057179d4c39d7ec0f42e99`）
 
