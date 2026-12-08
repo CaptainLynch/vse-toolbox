@@ -3,7 +3,78 @@
 > 本文件受 40KB 上限约束（AGENTS.md 上下文治理）。恢复状态先读「当前前沿」，不要通读全文；更早条目在
 > [2026-11-17 归档](archive/CURRENT_STATE_ARCHIVE_20261117.md) 与 [2026-10-23 归档](archive/CURRENT_STATE_ARCHIVE_20261023.md)。
 
-## 当前前沿（2026-12-03 · feat/company-ai-agent · IDC AI Pro r8.1 工作包宿主对齐、OOXML 包根解析与发布原子加固——双包解包冒烟通过，真实 TDC/双源与宿主联调待授权终端签收）
+## 当前前沿（2026-12-08 · feat/company-ai-agent · AI Pro 范围正式冻结进入「只维护不扩张」稳定态 + P0′ G3 三项现场缺陷低成本收尾打包）
+
+**战略与范围冻结结论（2026-12-08 用户拍板，见 `DECISIONS.md`）**：
+- **取消原定 P1′/P2′ 计划**：不再在 IDC AI Pro 内重造整套业务界面，**保留 `VSE-WebUI` 作为完整工程界面主力、不下线**；同时停止在 AI Pro 抽屉中打磨复杂静态 HTML 看板。
+- **AI Pro 侧能力定位**：`r8.1`（已通过真实生产 iBOM 单源签收：54 单 / 200 件、23 项长周期人工复核闭环、8 件全明文成品）与 `P0′` 单目录运行时（真实终端 G3-2 与 `r8.1` 逐单 0 差异、6 张图表 SHA-256 逐字节一致，G3-3/G3-6 全通）均已完成交付并**进入「只维护不扩张」稳定态**。
+
+**本轮 G3 三项小缺陷收尾与顺带修复**：
+1. **G3-1 冒烟全受管 Node 写盘（`tools/aipro/p0_templates/run_p0_smoke.ps1`）**：彻底移除 PowerShell `Copy-Item` 与 `.NET System.IO.File` 写/复制（解决加密终端上 51/79 文件被套 1 KB DLP 容器头触发 `E_DLP_CONTAINER`），统一改由受管 `$NodeExe`（Base64 ASCII stdin 避开 PowerShell 5.1 GBK 管道乱码）执行目录/文件复制与 CSV/JSON 写入并写后核验无 16B DLP 头。
+2. **Windows 8.3 短名 `%TEMP%` 根治（`tools/aipro/runtime/{db,sign_daily_service}.mjs`）**：全部 7 处 `createPrivateTempDir()` 调用统一切换为规范化真实长路径 `.real`（不修改受保护的 `vse_runtime.mjs`），解决工号 >8 字符终端默认短名 `%TEMP%`（如 `L21500~1`）误报 `E_UNSAFE_PATH`。
+3. **G3-5 `session_bridge` 真实凭据形态与只读告警（`tools/aipro/runtime/session_bridge.mjs`）**：兼容 `connectors-user/<site>/credentials.json` 中的非空 `cookies` 对象/数组形态（`authExpired === true` 判无效，严禁把 `password` 当会话凭据或输出任何值），显式输出 `missingCredentials` / `missingCredentialSites` 与含非空 `password` 键站点的只读告警 `unsafePasswordSites`（`tokenValuesExposed` 恒为 `0`）。
+4. **Windows WAL 并发开库只读降级修复（`tools/aipro/runtime/db.mjs`）**：`openStateDb` 校验段由 `BEGIN IMMEDIATE; ROLLBACK` 升级为中间补入 0 行写入的 `DELETE FROM schema_migrations WHERE 0`，在开库重试环内拦截 Windows NTFS `-shm` 删除挂起导致的只读降级句柄（多进程压测 3/3 轮稳定全绿）。
+
+**本轮实测验证证据（2026-12-08）**：
+- `python -B -m pytest -p no:cacheprovider tests/test_aipro_p0_runtime.py tests/test_aipro_phase0_spike.py -q` → **`47 passed, 0 failed`**（122.44s，含 3 条新增 G3 专项回归，日志 `.runtime/p0-g3-pytest-1.log`）；
+- `python -B -m pytest -p no:cacheprovider tests/test_aipro_packaging.py tests/test_aipro_dual_source.py tests/test_aipro_settings.py tests/test_agent_cli_contract.py tests/test_agent_cli_sign_daily.py tests/test_agent_cli_artifacts.py -q` → **`234 passed, 0 failed`**（217.77s，既有 `r8.1` 零回归，日志 `.runtime/p0-g3-pytest-2.log`）；
+- `node --check` 3/3 + PS1 AST + `flake8 tests/test_aipro_p0_runtime.py` + `python tools/generate_project_map.py --check` + 6 个受保护文件零 diff 全部 exit `0`；
+- **确定性双分发包（两次连续构建 SHA-256 逐字节一致，78/78 双向 `MANIFEST.sha256.txt` 100% 匹配，脱敏包防泄漏全检通过）**：
+  - 正式生产包（仅限公司授权终端）：`dist/aipro-p0/vse-aipro-p0-runtime-20261208.zip`（`451,463` B，SHA-256 `0a49cebddc33716fde0a4e3b66e5633ab4ecdcf714ddb4ba836059b9d778ec7e`）
+  - 脱敏联调包（可对外联调）：`dist/aipro-p0/vse-aipro-p0-sanitized-20261208.zip`（`446,079` B，SHA-256 `0d53422a3eee859c93147d95d89fea0f4603df4ce9057179d4c39d7ec0f42e99`）
+
+**下一步（只维护不扩张）**：
+1. 在公司授权终端用 `vse-aipro-p0-runtime-20261208.zip` 复测 `run_p0_smoke.ps1`（`P0_SMOKE_ALL_PASS`）与 `bridge-probe` 即可完成 G3 闭环；日常按需继续维护 `VSE-WebUI` 与现有 `r8.1`/`P0′` 工具，不再扩展新的 AI Pro 前端界面。
+
+---
+
+## 历史前沿（2026-12-08 · P0′ 单一运行目录 R4–R10 全面闭环 + G1 316/316 全绿 + Gemini 4 Carbon R10 G2 零缺陷 PASS）
+
+**里程碑状态**：
+- **Phase 0 加密终端实机验收（6/6 Go）** 与 **P0′ 单一运行目录底座（M1–M5，历经 R3–R10 八轮双盲只读深审闭环）** 已完成，达成 **G1 全绿（`316/316`，exit `0`）** 与 **Gemini 4 Carbon R10 零缺陷 `PASS`（`P0=0, P1=0, P2=0`）**：
+  - 核心产物：`tools/aipro/runtime/` 9 个模块（`io_safe.mjs`、`db.mjs`、`auth_breaker.mjs`、`session_bridge.mjs`、`roster_cas.mjs`、`sign_daily_service.mjs`、`automation_and_collab.mjs`、`wp_adapter.mjs`、`vse_cli.mjs`）、`tools/build_aipro_p0_runtime.py`、`tools/aipro/p0_templates/run_p0_smoke.ps1`、`tests/test_aipro_p0_runtime.py`、`docs/P0_ARCHITECTURE_CONTRACT_20261207.md`、`docs/P0_DEPLOY_AND_ACCEPTANCE_GUIDE.md`；6 个受保护文件（`vse_runtime.mjs`、`schemas/agent_cli_aipro_v1.schema.json`、`services/agent_cli/{aipro,sign_daily}.py`、`web/app.py`、`core/db_manager.py`）零改动。
+  - **R7–R10 深度加固闭环要点**：
+    - DB 恢复与维护协调（`db.mjs`）：OS 内核级 `.vse_db_coord.sqlite` `BEGIN EXCLUSIVE` 维护锁；即时回滚与启动恢复共用唯一 `executeRollingBackLocked`（写 `rolling_back` 状态失败即停止不搬文件、`hadOriginalMain` 持久化处理无原主库首次恢复回滚、无条件恢复全部暂存侧文件不依赖滞后 `movedFiles`）；彻底消除递归 `rmSync`，改用非递归白名单 `removeKnownRestoreStashDir`（拒绝删除未识别文件/子目录/符号链接）；死 PID 空/临时初始化 stash 自动清理、损坏 `.restore_state.json` 与异名 `targetName` 均 fail-closed 报 `E_DB_CORRUPT`；`openStateDb` 创建连接标记 `{ path, stat }` 后二次扫描 `listRestoreStashNames` 纳入 `try/catch` 防泄露，且可写开库在 `PRAGMA journal_mode = WAL` 前先经 `assertDbSchemaOwnershipOrEmpty`（查全量非 `sqlite_` 对象，覆盖视图/`sqlitex` 表）只读验权不篡改外来库字节；
+    - 安全发布与零窗口清理（`io_safe.mjs` + `sign_daily_service.mjs`）：`writeNewFilePinned` 记录 `wx` `fstatSync` 并在异常时按 `(dev, ino)` 清理半成品；`promoteStagedDir` 双向校验 `stageStat`、落盘文件数、逐文件明文/摘要及最终身份，SQLite 提交前复核目录 `(dev, ino)` 与 `.vse_snapshot_owner.json`；`quarantineAndRemoveFlatDir` 先只读预检 `expectedSnapshotId`（零误改名）再 tombstone 隔离重命名、`chdir` 锚定、常规文件逐个 `unlinkSync` + 非递归 `rmdirSync`，删除前任意异常由 `restoreQuarantined` 还原原名，`readOwnerMarkerInCwd` 安全容错返回 `null`；
+    - 花名册 XLSX 与 WP 边界（`roster_cas.mjs` / `wp_adapter.mjs`）：编码感知 `xml.parsers.expat` 拦截 UTF-8/UTF-16 等全编码 DTD/ENTITY 并覆盖全部实际解析的关系目标（含非 `.xml` 后缀如 `.bin`），拦截重复 ZIP 归档成员、`casefold()` 工作表重名与大写 `.XML` 公式表，精确区分退出码 7/8/9/10；WP 重放校验全量持久化产物（含归档 `source_input.xlsx`），`validateRequiredRunId` 采用与 Python 3 `str.strip()` 1,114,112 码点零差异的 `PY_STRIP_WS_RE`；
+    - 打包器与冒烟脚本（`build_aipro_p0_runtime.py` / `run_p0_smoke.ps1`）：固定无日期 `MANIFEST.sha256.txt` 头与 `ZipInfo(2026,1,1,0,0,0)` 实现跨日确定性构建；跨进程 `sqlite3` `BEGIN EXCLUSIVE` 目标发布锁（位于系统临时目录）覆盖复核/备份/双替换/回滚；拒绝孤立 `.sha256`、`os.replace(tmp_sha, sha_file)` 成功后立即复位 `zip_replaced = False` 且回滚失败保留 `.prev` 备份；`run_p0_smoke.ps1` 通过受管 `$NodeExe` (`fs.realpathSync.native`) 穿透 NTFS Junction/符号链接/SUBST 解析最长存在物理祖先并在 `New-Item` 前后双重阻断目录重叠。
+- **G1 & G2 实测证据（R10 终版）**：
+  - `python -B -m pytest -p no:cacheprovider tests/test_aipro_p0_runtime.py tests/test_aipro_phase0_spike.py tests/test_plugin_tir_report.py -q` → **`82 passed`**（93.20s，exit 0）；
+  - `python -B -m pytest -p no:cacheprovider tests/test_aipro_packaging.py tests/test_aipro_dual_source.py tests/test_aipro_settings.py tests/test_agent_cli_contract.py tests/test_agent_cli_sign_daily.py tests/test_agent_cli_artifacts.py -q` → **`234 passed`**（221.06s，exit 0，既有 `r8.1` 零回归）；
+  - `node --check` 9/9 `.mjs` + `PS1 AST` + `flake8` + `python tools/generate_project_map.py --check` + 6 个受保护文件零 diff + 目标文件静态零占位/跳过标记扫描全部 exit 0。
+  - **确定性双分发包（两次连续构建 SHA-256 逐字节一致，78/78 双向清单 100% 匹配，脱敏包零实名/工号/凭据泄漏）**：
+    - 正式生产包（仅限公司授权终端）：`dist/aipro-p0/vse-aipro-p0-runtime-20261207.zip`（`445,425` B，SHA-256 `9ca8823e54f5c2e8c589d48eb9c0c7d5a300eebda830de633ca38f1a445a8fa5`）
+    - 脱敏联调包（可对外联调）：`dist/aipro-p0/vse-aipro-p0-sanitized-20261207.zip`（`440,039` B，SHA-256 `8f40e6e32b0b06c6019950dd709c30ca9dd8d9d77547a60eb6310e062d047f30`）
+  - **G2 独立只读复审结论**：
+    - **Gemini 4 Carbon High（R10）**：**`PASS`（`P0=0, P1=0, P2=0`）**，5 项 R10 闭环、双包哈希/双向清单、单份 `vse_core`、脱敏全量防泄漏扫描与 6 个受保护文件全部通过；
+    - **GPT 6.2 Astra High（R9/R10）**：因 Codex 工作区额度耗尽中止（`Your workspace is out of credits`），按规则未切换 Provider；其 R8 全部 12 项及 R9 中止前指出的 2 项（非递归白名单 stash 清理 + 二次枚举防连接标记泄露）均已于 R9/R10 全部闭环并经单测与 Carbon R10 复核覆盖；Codex 补充额度后可按需直接追加单轮 Astra 只读终审（无需改码或重打包）。
+
+**下一步优先顺序**：
+1. **G3 公司真实加密终端现场签收**：将 `vse-aipro-p0-runtime-20261207.zip`（含 `.sha256`）拷入 `D:\vse-aipro-runtime\`，执行 `scripts\run_p0_smoke.ps1` 与真实 47 列 iBOM/TDC 报表 + AI Pro 原生脚本自动化实机签收（核对 0 新会话、0 Token、明文 SQLite/XLSX、Excel 实开与抽屉预览）；如需双模型终签，可在 Codex 补充额度后追加一次 Astra 只读复审。
+2. **推进 P1′ / P2′**：六大交付物与 Aras 同步 → 帆软 TIR 归档闭环与并行对账后下线 VSE-WebUI。
+
+---
+
+## 历史前沿（2026-12-07 · Phase 0 加密终端 S1–S6 全量通关记录）
+
+**里程碑状态**：完成双轮产品需求拆解、6.2 Astra (`high`) + Carbon (`high`) 双盲只读方案评审、TIR 50 列纯内存 fail-closed 门禁修复、6.2 Sol 交付 Phase 0 实机验证套件（`tools/aipro/phase0_spike/` + `docs/PHASE0_SPIKE_ACCEPTANCE_20261207.md` + `tests/test_aipro_phase0_spike.py`），并在**公司真实加密终端**完成官方完整基线（20/20 文件 SHA-256 核对一致）的 **S1–S6 全量实机验收（6/6 Go）**：
+- **S1（DLP + `node:sqlite`）✅ Go**：真实业务目录 `D:\vse-aipro-runtime` 下 WAL/DELETE 各 100 事务 + 80 并发读 + 10 次三阶段 `SIGKILL` 恢复 `confirmedLost=0`、`integrity=ok`、`busyTimeoutMs=10000`、真库头 `53514c69746520666f726d6174203300`（`isDLP=false`）、托管 Python 只读回读 `PASS`；实证普通进程复制会套 1024 B 加密容器头而受管 `node.exe` 写出全明文 → **全链路写库与产物复制/发布统一锁定受管 `node.exe`**。
+- **S2（iBOM 47 列真实原件 + 0 密码重试熔断）✅ Go**：0 登录/0 密码提交跨重启熔断 + 48 列汇总阻断 `PASS`；浏览器直导真实 47 列数模审核报表经 `services.xlsx_preview.read_xlsx_header_row_bytes` 实测 `S2-ibom-header: PASS`（`columns=47, parser=repository`）。
+- **S3（Aras 令牌审计 `B-1′`）✅ Go**：`-LiveAuditMode -Only S3` 实测 `ecmTokens` `readable=1, tokenShape=1, encryptedV1=0, rejected=0`、`connectorsUser` `readable=1, encryptedV1=0`，无 `v1:` 加密阻断。
+- **S4（TIR 50 列严门禁）✅ Go**：`plugins/tir_report/service.py` 与 `client.py` 已修为纯内存 50 列 fail-closed 校验并纳入同日熔断（40 条 TIR 回归 + 27 条 Phase 0 回归合并 `67 passed`）。
+- **S5（看板 / 原生预览 / 批量台账）✅ Go**：`phase0-dashboard.html`（`9,404 B`）在 AI Pro 工作区「预览」渲染与 6 类筛选实机通过，`phase0-details.xlsx`（明文 ZIP 头 `50 4b 03 04`）在宿主标签页与本机 Excel 均正常打开；源码与现场双路证实 `human.table_edit` 在 `preview.133` 无前端网格 UI，**批量台账唯一锁定「受管 Node 导出 `.xlsx`（或 UTF-8 BOM `.csv`）模板 → 本机 Excel 编辑 → `base_revision` CAS Diff 校验入库」**（避开 Windows Excel 双击无 BOM UTF-8 CSV 中文乱码）。
+- **S6（零额度调度通道）✅ Go**：实测证实本机安全策略拦死 Windows `schtasks`（仅事件 110/325、无 129/200、零产出），**正式淘汰 `schtasks`**；切换至 **AI Pro 原生脚本型自动化（`Prepare automation` + `script` + `summarizeWithAi=false` + 绝对路径）**，立即运行与定时触发双次实机 `PASS`、明文产出、且用户核对客户端**0 新会话、0 Token**。
+
+**下一步优先顺序**：
+1. **启动 P0′ 详细设计与实施（P0）**：
+   - 在单一运行目录 `D:\vse-aipro-runtime` 落地受管 `node:sqlite` 单写底座（`vse_state.sqlite`：快照隔离、租约 `sync_leases`、配置 `config_revision` CAS、账号 `needs_reauth` 持久熔断、审计日志）；
+   - 打通 **iBOM/TDC 签署日报闭环**（复用 `vse_core` 无状态 Python 内存计算 + 受管 Node 明文落盘/复制 + ≤400 KiB `generative-ui` 看板 + 伴随 `.xlsx` 明文明细 + AI Pro 原生脚本自动化 0 Token 定时出报 + 邮件/飞书确认联动）；
+   - 保留 `B-1′` 只读令牌桥接口并在 P0′/P1′ 完成首个真实 Aras SOAP+Vault 单据试跑。
+2. **P1′ / P2′ 延续演进**：六大交付物 + 主计划/D5 人工关联/784 行花名册 Excel CAS 台账 + 周报 PPT 联动 → 帆软 TIR 全自动闭环 + 定时归档治理 + ≥14 天并行对账后正式下线 VSE-WebUI。
+
+---
+
+## 历史前沿（2026-12-03 · feat/company-ai-agent · IDC AI Pro r8.1 工作包宿主对齐、OOXML 包根解析与发布原子加固——双包解包冒烟通过，真实 TDC/双源与宿主联调待授权终端签收）
 
 **分支与里程碑状态**：分支 `feat/company-ai-agent`（`r8.1` 源码提交 `87feab2` + Round 8 收口提交，前序 `r8` 基线 `1d0f49f` / `80fbd8f`）。针对官方新建 IDC AI Pro 导出工作包 `digital-model-review-export`（v1.0.0）完成 Codex Astra 架构裁决（采纳**路线 A**松耦合交接 Stage 1 原始 47 列导出件、否决路线 C 兼容 48 列汇总表、暂缓路线 B 直到 `C1-5c` 签收），落地 `r8.1` 小步加固并完成 Astra Round 1–8 八轮独立代码与安全复审；其中全部真实应用层与协议缺陷已闭环，Round 8 最后两条为纯 `node:fs`/POSIX 内核原语物理边界（无 `funlink(fd)`、外部 `SIGKILL` 命中 `open(wx)` 后 1µs 窗口，与同目录/候选文件一致，受管单写工作区威胁模型下由主控显式评估定案并记录至 `DECISIONS.md`）。**当前交付状态（两层诚实签收）**：
 - **已验证**：`r8.1` 内部生产包与纯脱敏联调包均完成空目录解包、205/205 文件双向 `SHA256SUMS.txt` 校验、3× `vse_runtime.mjs` / `xlsx_preview.py` 逐字节一致、`verify_sanitized_bundle` 防泄漏全扫描及完整 `run_prod_smoke.ps1` 必测 **19 PASS / 0 FAIL**；前序 `r7`（`474c7f1`）已由用户在生产终端完成真实 iBOM 报表导出、分析与出图验证；
@@ -147,70 +218,10 @@ TXT 导入 0.4.0、Excel 代读 0.5.x）、EWO 111 列导出批次 1–6、诊�
 **下一步**：阶段 0A 技术取证（草稿/审批中/已发布三张 DMM 详情抓包、直接另存报表 xlsx、SSO 跳转链、两账号 `totalCount`、
 iBOM 单号与 TDC 快照交集）；阶段 0B 向 IT 确认服务账号、SOR 去向、Aras（EWO/PAA/NCR）是否同期下线、切换日期与并行期。
 
-## 签署日报累积事实（2026-11-10 ～ 11-16，均为已入 Git 的设计口径）
+## 签署日报与 EWO 历史累积事实（2026-11-06 ～ 11-17，均已随 `a0b0a1b`～`3fccb24` 入 Git）
 
-- **本地报表导入（2026-11-10）**：`POST /import-form`、`/import-scan` + `importer.py`（NullStore + ReadOnlyStore，零写库）；
-  扫描目录只认 mtime 最新的一份，不合格/并列/隐藏/写入中一律人工处理**不退回**；令牌绑内容 sha256；
-  手工模式 `.eml` 409，正文首行带来源声明（经 HTML 转义后才进正文）；CLI `tools/sign_daily_local_report.py`（`--file/--dir`）。
-  两轮子智能体 + 3 轮 astra-high 审计，P0/P1 全修；当时全量 4298 passed / 689s。
-- **TXT 导入（2026-11-11，插件 0.4.0）**：页面上传 / 扫描目录 / CLI 三处都认 `.txt`（UTF-16、UTF-8 带 BOM、无 BOM 的 GBK；
-  严格解码 + `csv.reader(delimiter=TAB, strict=True)`）。xlsx 与 TXT 在签署日报里共用**逐字表头**（不 strip、不归一，
-  缺列/多列/错位都拒绝；只有行尾整格为空不算一列），其他调用方的 `read_official_tdc_rows` 默认行为不变。
-  上传与扫描全程内存解析、零临时文件（`FormDataParser` + 内存流工厂，绕开 Werkzeug 500KB spool）。
-  新码 `E_TEXT_INVALID`，新 reason `text_encoding` / `text_malformed`。当时证据：新增 `tests/test_sign_daily_txt_import.py`
-  58 passed；全量 4395 passed / 7 skipped / 719s；B 真实样本经 `POST /import-form` 的 xlsx / Unicode TXT / ANSI TXT
-  三份响应 32 个顶层字段（含最终 html、text）全等，CLI 三份 Markdown 各 63 行同哈希；A 仅两份 TXT 互比一致
-  （源字节按设计仍被拒）。发布物 `dist/signdaily-txt-20261111/VSE-WebUI-2.5.0-signdaily-txt.zip`（43.1 MB，
-  sha256 `f4972e07…164b`，MANIFEST 168 文件；冻结 exe 实测 `manifest_ok=true`、11 个插件 loaded）。
-  未做：真机确认「TXT 对 VSE-WebUI.exe 是明文」、冻结包内 HTTP 导入端到端、CLI onefile 重打、独立评审
-  （DSH 工作流 `wf-ded9f3dd…` 仍 blocked，当时只有实现者自查）。
-- **Excel 代读＝第 1 期（2026-11-12，插件 0.5.x）**：加密 `.xlsx` 放进扫描目录，由一次性子进程
-  （`VSE-WebUI.exe --sign-daily-read-child`）让独立 Excel 只读取数，经 stdout 帧管道回内存；不解密、不剥头、不落文件。
-  两层开关（运行目录 `deploy_flags.json` + 插件配置 `excelProxyEnabled`）**不许改**（历史口径；0.7.1 于 2026-11-17 按所有者要求
-  去掉授权文件那层，见上「0.7.1 在代码里的落点」与 `DECISIONS.md`）。**授权口径（用户 2026-11-12 交接文档）**：
-  IT 口头允许用本地 Excel 并允许自动化调用，`authRef` 已填，**不要再向用户要授权流程**（同日较早消息曾说 IT 不同意，
-  以后到的这条为准；有疑问先问用户）。真机事实：探针 375×47 `headerMatch=true` 8.2 秒；Unicode TXT 上传可出日报；
-  `status=ok`；扫描返回 `E_NO_FILE`。复核结论：扫描目录是 `<数据根>\data\plugins\sign-daily\import`——目录名是插件 id
-  （连字符），交接文档写的 `sign_daily` 是程序包里的代码目录名，这是比「数据根不在 exe 同级」更直接的嫌疑，
-  两者远程无法区分，所以改为让页面直接显示完整路径。**0.5.2**：`GET state.importDir`、扫描响应 `dirPath`/`rootPaths`，
-  点扫描前就显示完整路径，`E_NO_FILE` 时再提示；代读已开启时上传加密 xlsx 的文案改 `ENCRYPTED_UPLOAD_TEXT`（指向扫描目录）；
-  上传入口仍不代读。0.5.1 的正文指纹 `importMeta.reportDigest` 用于核对代读与 TXT 两条路。当时证据：聚焦 170 passed、
-  全量 4462 passed / 7 skipped；发布物 `dist/signdaily-excel-20261112/VSE-WebUI-2.5.0-signdaily-excel-r3.zip`
-  （sha256 `5c7baa18…2051`，冒烟 `manifest_ok=true`）。已知缺口：hello 前超时会残留隐藏 `EXCEL.EXE`。
-- **0.7.1 使用说明（2026-11-17，`39fca89`）**：`docs/manual/签署日报_每日进展与配色使用说明.md`（158 行，只讲三件事：
-  每日进展 / 指定基线文件 / 图表配色），配 22 张截图 `docs/images/sign-daily-guide/01-import-first.png` …
-  `22-colors-custom-light.png`（覆盖导入首屏、二次导入横幅、进度、对比选日、四种基线状态、配色与三图换色）。
-  截图取自 **Linux 测试机样例数据**，不是 Windows 真机画面，不能当验收证据。
-- **历史失败/口径教训**：不要把「扫描目录找不到文件」当成数据根问题的结论——先看页面显示的完整路径；
-  0.5.x 之前的发布包（2.5.0-signdaily-txt / -excel-r3）只覆盖到 0.5.2，**不能代表 0.6.0/0.7.0/0.7.1**。
-
-## EWO 111 列导出（2026-11-06 批次 1–6，已随 a0b0a1b 入 Git）
-
-- **根因**：用户报「BF 列起无值」——列表接口来源下 111 列中 60 列无映射（57..110 连续 54 列 + 7/11/27/29/54/55），
-  官方工作簿才是这些列的唯一来源。方案与两轮顾问评审定稿在 `.runtime/EWO_EXPORT_CHANGEPLAN_20261106.md`（A–F 结构 +
-  「不补不能实施」清单）。真实官方件取证 `.runtime/ewo-u1-evidence.md`：2026-06 导出件 111/111 表头逐字一致、2000 行、
-  编号全文本唯一、值全文本、官方也全空 3 列（第 12/30/51）；本机读取 0.43s、关联 2000:2000。
-- **落地**：`core/ewo_export_jobs.py`（cancel_requested / purpose 默认 enrichment / error_code / artifact_* 列；取消不再把
-  在途任务写成 interrupted，queued→cancelled，生成中只置标记；取消后 `generated()` 直接落 cancelled 保留 file_id，
-  `claim()` 遇取消请求先落 cancelled 再抛；`decide_retry()` 三值裁决；recover 扩到 listing/projecting/writing，
-  listing 超期→export_failed + `E_LIST_TIMEOUT`；`quiesce(for_rollback=)` 回滚静默化，活跃租约时拒绝；唯一索引按
-  `(scope, purpose, selection_hash)` 重建，迁移前重复预检、失败整体回滚）、`services/ewo_official_rows.py`（表头逐字门禁、
-  契约外列有值即失败、标签投影、行数/编号对账）、`services/ewo_csv_export.py` 编排器（listing → 先提交 generating 再调用生成
-  → 下载 → 门禁/对账 → 原子写盘 → exported；列表失败 export_failed、生成失败 generation_unknown、下载/写盘失败回 generated
-  可续）、`web/ewo_export_dispatch.py`（`build_export_resume_runner` 校验同 scope 域会话后起 daemon 线程）、
-  `web/tasks_boot.py`（取消/重试走裁决、can_retry/can_resume 与裁决一致、新状态映射）、`tools/ewo_export_quiesce.py`
-  （默认预览，`--apply` 执行）。主路由 `/api/aras/ewo/export` 改为同步列表预检（不完整/截断→422 `IncompleteSelection`，
-  不建任务不生成）+ `csv_export` 任务 + 202 返回 `ewo_<jobId>` + daemon 执行；`recover_startup()` 启动收敛，
-  `recover(purpose=)` 限定作用域；`count_active_jobs(purpose=)` 按子系统计数、新路由并发上限 2（第 3 个 409 `ExportBusy`）。
-  列表列导出独立成契约：`services/aras_export.export_ewo_list_columns_csv`（未映射列表头加「（列表导出未提供）」、
-  文件名 `_列表列`，111 列位置不变，实测 60 列带后缀）+ `POST /api/aras/ewo/export-list-columns`（任务类型 `ewo_export_list`）
-  + 前端三处接线（modes.js / query.js / lib.js `isExportLike`）+ 路由金样重生成。
-- **证据与口径**：批次 3 **4239 passed / 7 skipped**（`.runtime/ewo-batch3/full2.txt`）、批次 4 4245（1 条
-  `test_dsh_v2_43` 是浏览器 boot-claim 409 端口冲突，单独复跑 6 passed）、批次 6a 4255、批次 7 **4263 passed / 7 skipped /
-  682.41s**（`.runtime/ewo-batch7/full.txt`）；`docs/API_ENDPOINTS.md` 已重生成（105 端点）。首轮 1 条路由快照失败是
-  **测试运行中改文件**导致 `inspect.getsource` 行号错位，非回归。`899f560` 之后回滚静默工具使用严格回滚模式。
-- **未做**：真实内网 generate 耗时与总量、真实 exe 端到端、一次性回滚演练；合并/交付前需用户确认行为变更
-  （202 异步、`ewo_` 任务前缀）与是否打包。
+- **签署日报（0.4.0～0.7.1）**：本地报表导入（`POST /import-form`、`/import-scan` + `importer.py` 零写库）、TXT 导入（UTF-16 / UTF-8 BOM / GBK 严格解码 + 逐字表头）、Excel 代读（0.7.1 起去掉 `deploy_flags.json` 门槛）、图表配色与指定基线文件备份均已合入 Git，使用说明见 `docs/manual/签署日报_每日进展与配色使用说明.md`（历史扫描目录为 `<数据根>\data\plugins\sign-daily\import`）。
+- **EWO 111 列导出（批次 1–6）**：官方工作簿 111 列逐字门禁与异步导出（`core/ewo_export_jobs.py`、`services/ewo_official_rows.py`、`services/ewo_csv_export.py`、`web/ewo_export_dispatch.py`、`tools/ewo_export_quiesce.py`、`POST /api/aras/ewo/export` 202 异步 + `POST /api/aras/ewo/export-list-columns` 列表列导出）均已入 Git（批次 7 实测 4263 passed / 7 skipped）。
 
 > 更早的平台/启动器、DSH 波次（W1–W8）、W16-03 与 2026-11-01～11-07 历史记录已移入
 > [2026-11-17 归档](archive/CURRENT_STATE_ARCHIVE_20261117.md)；2026-10-29 及更早条目在

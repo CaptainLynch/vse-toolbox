@@ -650,3 +650,58 @@ def test_plugin_rejects_invalid_input_and_foreign_tasks(app_client):  # type: ig
     assert bad.status_code == 400
     assert http.get("/api/p/tir-report/export/not-a-task").status_code == 400
     assert http.get("/api/p/tir-report/export/crawl_0123456789ab").status_code == 404
+
+
+def test_header_check_in_memory_without_temp_files(monkeypatch):  # type: ignore[no-untyped-def]
+    """header_check 必须纯内存校验，绝不落盘 check.xlsx；识别错表头、多出列与 DLP 密文容器。"""
+    def _forbid_tempdir(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("header_check must not create temporary files")
+
+    monkeypatch.setattr(S.tempfile, "TemporaryDirectory", _forbid_tempdir)
+
+    valid_xlsx = _sample_xlsx([list(P.EXPECTED_HEADERS)] + DATA_ROWS)
+    assert S.header_check(valid_xlsx) == {"ok": True, "columns": 50}
+
+    bad_headers = list(P.EXPECTED_HEADERS)
+    bad_headers[0] = "篡改列名"
+    bad_check = S.header_check(_sample_xlsx([bad_headers] + DATA_ROWS))
+    assert bad_check["ok"] is False and bad_check["reason"] == "header_mismatch"
+
+    extra_headers = list(P.EXPECTED_HEADERS) + ["额外第51列"]
+    extra_check = S.header_check(_sample_xlsx([extra_headers]))
+    assert extra_check["ok"] is False and extra_check["reason"] == "extra_columns"
+
+    dlp_head = bytes.fromhex("17da5fa01633cd9abc5b6cbf14aa1e33") + b"\x00" * 1024
+    dlp_check = S.header_check(dlp_head)
+    assert dlp_check["ok"] is False and dlp_check["reason"] == "encrypted_container"
+
+
+def test_run_export_rejects_mismatched_headers_without_advancing_cache_or_run_id(tmp_path: Path):
+    """表头不匹配必须 fail-closed：不归档、不写成功记录、不递增 run_id、不推进缓存。"""
+    fake = FakeFineReport()
+    tampered = list(P.EXPECTED_HEADERS)
+    tampered[5] = "非契约表头"
+    fake.xlsx = _sample_xlsx([tampered] + DATA_ROWS)
+
+    with pytest.raises(TirError) as info:
+        _run(tmp_path, fake)
+    assert info.value.code == "header_mismatch"
+    assert not [p for p in (tmp_path / "archive").rglob("*") if p.is_file()]
+    assert not list((tmp_path / "runs").rglob("*.json"))
+    assert S.find_cached(tmp_path, _store(tmp_path), "2026-10-09", _filters()) is None
+
+
+def test_auto_export_stops_for_the_day_after_header_mismatch(tmp_path: Path):
+    """自动导出遇表头失配记录 failed 并同日熔断，不重复登录、不污染成功态。"""
+    _enable_auto(tmp_path)
+    fake = FakeFineReport()
+    tampered = list(P.EXPECTED_HEADERS)
+    tampered[0] = "错列"
+    fake.xlsx = _sample_xlsx([tampered] + DATA_ROWS)
+
+    failed = _auto(tmp_path, fake, datetime(2026, 10, 9, 8, 5))
+    assert failed["status"] == "failed" and failed["errorCode"] == "header_mismatch"
+    next_fake = FakeFineReport()
+    assert _auto(tmp_path, next_fake, datetime(2026, 10, 9, 9, 5)) == {"decision": "stopped_today"}
+    assert next_fake.calls == []
+    assert S.find_cached(tmp_path, _store(tmp_path), "2026-10-09", S.default_filters(S.load_config(tmp_path), TODAY)) is None

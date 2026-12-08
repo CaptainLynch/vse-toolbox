@@ -1,5 +1,39 @@
 # Recovery Notes
 
+## 2026-12-08 — P0′ G3 公司加密终端实机签收暴露的 3 项根因与修复记录
+
+- **冒烟脚本 PowerShell `Copy-Item` / `.NET System.IO.File` 写盘在加密终端触发 DLP 1 KB 容器头**：公司加密终端按写进程判定明文放行，`run_p0_smoke.ps1` 用 PowerShell `Copy-Item` 复制运行目录至 `%TEMP%` 导致 51/79 个 `.py`/`.ps1`/`.csv` 文件被套上 `17da5fa0...` 容器头（同文件 5,884 B 变 6,908 B），随后 `init` 忠实 fail-closed 报 `E_DLP_CONTAINER`。已将 `run_p0_smoke.ps1` 内全部目录复制、文件复制与 CSV/JSON 写出统一改由受管 `$NodeExe`（Base64 ASCII stdin 避开 PowerShell 5.1 GBK 管道乱码）落盘并在写后复验前 16 字节非 DLP 头。
+- **Windows 8.3 短名 `%TEMP%`（如 `C:\Users\L21500~1\...`）误触发 `E_UNSAFE_PATH`**：`vse_runtime.mjs:createPrivateTempDir` 已返回短名 `.dir` 与 `realpathSync.native` 长名 `.real`，但 `db.mjs`（3 处）与 `sign_daily_service.mjs`（4 处）此前均将 `.dir` 传给 `writePlainAtomicFile` / `safeCopyPlainFile` / `assertSafeDirChain`，导致所有用户名 >8 字符的 Windows 终端默认 `%TEMP%` 报 `E_UNSAFE_PATH`。已将全部 7 处统一切换为 `.real`（不改动受保护的 `vse_runtime.mjs`）。
+- **AI Pro 真实 `connectors-user/<site>/credentials.json` 的 `cookies` 为对象形态且可能含明文 `password` 键**：实机探查确认 `ibom-sgmw-com-cn/credentials.json` 使用 `cookies: { ... }` 对象形态并带 `authExpired` 布尔及 `loginId`/`password`，而 `tdc-sgmw-com-cn` 缺失 `credentials.json`。`session_bridge.mjs` 已放宽 `cookie`/`cookies` 兼容非空字符串、非空对象与非空数组（`authExpired === true` 阻断有效判定，严禁把 `password` 当会话凭据或输出任何值），并显式输出 `missingCredentials` / `missingCredentialSites` 及 `unsafePasswordSites` 只读告警。
+- **SQLite `BEGIN IMMEDIATE` 在只读句柄上也会通过**：Windows NTFS WAL `-shm` 删除挂起会导致 `new DatabaseSync(..., { readOnly: false })` 静默降级为只读句柄，`openStateDb` 原仅执行 `BEGIN IMMEDIATE; ROLLBACK` 无法拦截，导致随后 `withImmediateTx` 内首次写入持续报 `errcode: 8`；在 `openStateDb` 校验段加入 0 行写入的 `DELETE FROM schema_migrations WHERE 0` 触发 `OP_Transaction(write=1)` 验真并安全关闭重开后，多进程并发压测 3/3 轮稳定通过。
+- **IDC AI Pro 客户端完整性边界**：`D:\IDC AI PRO\resources\app\program-manifest.json`（`idc-program-manifest/v1`）对 `.next/` 等程序文件做了逐文件 `size` + `sha256` 锁定且走 `preview` 热更新通道，不可通过修改本机客户端打包文件增加一级侧边栏条目。
+
+## 2026-12-08 — P0′ 单目录运行时 R7–R10 双盲深审根因与防踩坑记录
+
+- **SQLite 恢复状态机禁止双套回滚实现与递归删除**：即时回滚与启动恢复必须共用同一 `executeRollingBackLocked`，写 `rolling_back` 状态失败须立刻停止（绝不搬动文件，避免磁盘仍停在 `installing` 致下次恢复误删已归位主库）；安装前须持久化 `hadOriginalMain` 以区分“首次向空目录恢复失败（须删未提交候选库）”与“有原主库回滚”；清理任何 `.restore-prev-*` 禁用 `rmSync(..., { recursive: true })`，改用非递归白名单 `removeKnownRestoreStashDir`（逐项校验允许常规文件 + `unlinkSync` + `rmdirSync`），并确保 `.restore_state.json` 损坏/超限/DLP 不会静默回落旧版无状态分支，死 PID 空初始化目录会被回收而异名 `targetName` 直接报 `E_DB_CORRUPT`。
+- **SQLite 归属预检与 `LIKE` 通配符陷阱**：`PRAGMA journal_mode = WAL` 会直接改写 page 1；可写开库须在其之前先运行只读 `assertDbSchemaOwnershipOrEmpty(db)`，且查 `sqlite_master` 全部非 `sqlite_` 对象（使用 `substr(name, 1, 7) != 'sqlite_'` 而非 `NOT LIKE 'sqlite_%'`，防止 `_` 匹配用户表 `sqlitex` 并覆盖纯视图外来库）。创建连接会话 marker 后再次扫描 `listRestoreStashNames` 时须用 `try/catch` 包裹并在抛错时按 `(dev, ino)` 清理 marker。
+- **两阶段目录提升与非递归清理防 TOCTOU**：`promoteStagedDir` 须在 `renameSync` 前后双向比对 `stageStat (dev, ino)` 并复核落盘文件数、明文/摘要与最终目录身份，SQLite 提交前再次校验目录 `(dev, ino)` 与 `.vse_snapshot_owner.json`；目录清理采用“只读预检 `expectedSnapshotId` → 隔离重命名 tombstone → 重命名后 `(dev, ino)` 与归属复核 → `chdir` 锚定 → 逐个常规文件 `unlinkSync` → 非递归 `rmdirSync`”，`readOwnerMarkerInCwd` 须吞错返回 `null` 并在删除前任意异常时还原原名，既消除检查后对可变名递归删除窗口，也不对无关/并发目录产生瞬时改名。
+- **OOXML 花名册解析编码感知与关系目标完整性**：ASCII 字节扫描 `b"<!doctype"` 无法拦截 UTF-16LE/BE XML，仅按 `.xml`/`.rels` 后缀触发会漏掉 `Target="worksheets/sheet1.bin"` 关系目标；必须对归档去重（`posixpath.normpath(...).casefold()`）、工作表名 `casefold()` 去重，并对全部 `.xml`/`.rels` 及全部实际解析的 `ws_paths` 关系目标无条件运行 `xml.parsers.expat` 拦截 4 类 DTD/ENTITY 回调。
+- **跨进程打包锁、PowerShell Provider CWD 与物理路径穿透**：`build_p0_zip` 最终复核、旧包备份、双替换与回滚须包在跨进程 `sqlite3` `BEGIN EXCLUSIVE` 锁内，`.sha256` 替换成功后立即复位 `zip_replaced = False` 且回滚失败保留 `.prev`；PowerShell 5.1 `[Path]::GetFullPath()` 读进程 CWD 而 `New-Item` 读 PS Provider CWD，且字符串比对无法穿透 NTFS Junction，应先经 `GetUnresolvedProviderPathFromPSPath` 再由受管 `$NodeExe` (`fs.realpathSync.native`) 解析最长存在物理祖先并拼接未创建尾段；JS `.trim()` 会剥离 `U+FEFF` 而 Python `str.strip()` 不会，WP `runId` 校验须使用精确 29 码点正则 `PY_STRIP_WS_RE`。
+
+## 2026-12-08 — P0′ 单目录运行时 R4–R6 双盲审查根因与防踩坑记录
+
+- **SQLite 恢复启动修复不可早于维护锁，且必须有持久化状态机**：若 `openStateDb` 在检查 `.vse_db_maint.lock` 之前扫描 `.restore-prev-*`，并发连接会抢移正在恢复中的旧库/旧 `-wal` 并嫁接到新主库；若 post-commit 删除旧 stash 放在 `catch` 回滚块内，清理抛错会误删已验证新库。正确模式：`.restore-prev-*` 内写原子 `.restore_state.json`（`staging -> installing -> committed / rolling_back`），启动修复必先验维护锁再进 `withMaintenanceLock` + `assertNoActiveConnMarkers`，回滚必先移主库（主库失败立即中止），`committed` 后清旧 stash 移出 `catch`。
+- **连接 marker 与维护锁防空文件竞态**：`openSync('wx')` + `writeSync(pid)` 之间扫描到 0 字节文件若按死进程删除会踢掉活连接；连接 marker 将 PID 编码在文件名（`.vse_db_conn_<pid>_<hex>.lock`）并优先按文件名解析，维护锁则先写临时文件并 `fsync` 后通过 `linkSync` 原子落位，删除前核对 `(dev, ino)` 身份。
+- **两阶段发布目录清理必须有目录归属标识**：仅凭 DB 中“无 `published` 行引用该 `output_dir`”即递归删除，可能误删用户已存在的同名目录或并发作业目录；在 `.stage-*` 首文件写 `.vse_snapshot_owner.json`（含 `snapshotId`，提升后保留且排除出对外 `artifacts`），恢复与 `catch` 回滚均经 `cleanupOwnedSnapshotDirSafe` 校验 `snapshotId` 匹配。
+- **Windows NTFS Junction 绕过 `Path.is_symlink()` 与 `resolve()` 提前解引用**：非管理员即可通过 `mklink /J` 创建 NTFS Junction，Python `Path.is_symlink()` 对其返回 `False`，且 `os.path.abspath()` 会先折叠 `symlink/..`。CLI 入口须在 `.resolve()` 之前先拒绝原始路径中的 `..` 段，并逐段调用 `os.lstat` 同时拦截 `S_ISLNK`、`is_junction()`、`FILE_ATTRIBUTE_REPARSE_POINT` 与 `st_reparse_tag != 0`。
+- **WorkPackage 独立安装与单一运行根**：WP 复制到 `~/.idc-ai/agent/workpackages-dev/` 后无同级 `runtime/`，需通过 `await import(pathToFileURL(...).href)` 动态加载，且显式 `--runtime-root` 或 `VSE_AIPRO_RUNTIME_ROOT` 无效时必须立即 exit 70 失败，严禁回退他根造成代码根与状态根分裂；重放时必须逐件校验持久化 `bytes`/`sha256` 防止篡改产物被重新签名交付。
+- **PowerShell 5.1 与 `sign-daily inspect --auto-baseline`**：PowerShell 词法器会将 Unicode 花引号（`U+2018..U+201F`）识别为引号分隔符，单引号字面量编码须直接拦截；`sign-daily inspect` 与 `sign-daily run` 必须共用 `loadValidatedBaseline`（含 `--auto-baseline`），否则自第 2 个业务日起 `reviewDigest` 因基线哈希差异 100% 失配。
+- **确定性 ZIP 构建与 `quality-gate` 校验工具特性**：`build_p0_zip` 使用固定 `ZipInfo.date_time=(2026,1,1,0,0,0)` 可保证源码不变时双包 SHA-256 逐字节稳定；`mcp_quality-gate_contract_verify` 每条命令硬超时 60s（234 项 `r8.1` 套件约需 215s）且会扫描工作区既有的无关未提交文件，验收时须直接运行长耗时套件并如实呈报。
+
+## 2026-12-07 — Phase 0 加密终端实机踩坑与已验证边界
+
+- **公司终端 `schtasks` "能建能查不能跑"**：用户上下文一次性计划任务可正常 `Register-ScheduledTask`、`/Query` 且 `/Run` 返回 `LastTaskResult=0`，但事件日志仅记录 110/325、永远不会触发 129/200 启动动作（零进程拉起、零产物），与系统自带任务形成对照，属终端安全策略拦截。改用 AI Pro 原生脚本型自动化（`Prepare automation` + `script` + `summarizeWithAi=false`）在宿主受管进程树内执行即可正常拉起并保留明文落盘。
+- **AI Pro 脚本型自动化 `script.command` 禁止依赖未展开的 `$env:*` 环境变量**：在 `script.command` 传参时须事先展开为绝对路径，否则可能产生字面量目录名。
+- **普通进程复制业务产物会触发 1024 B DLP 加密容器头**：即使原产物是受管 `node.exe` 落出的明文 `.xlsx`/`.html`/`.csv`，若由非受管进程直接复制到用户可见目录仍会被套上 1024 B 容器头致双击打不开；凡面向用户交付/归档的写盘与复制操作必须统一经受管 `node.exe` 执行。
+- **独立交付 Phase 0 套件缺件与 PowerShell 5.1 编码误判**：脱离仓库独立运行 `tools/aipro/phase0_spike/` 时必须同步打包 `tools/aipro/vse_runtime.mjs` 及最小 Python 解析链（`services/xlsx_preview.py` + `core/diagnostic_recording.py` + 两个 `__init__.py`），且解压路径须保持短路径（避免 Windows 260 字符 `MAX_PATH` 触发 `E_SPIKE_RUNTIME`）；`.mjs` 源码本身为纯 UTF-8，PowerShell 5.1 `Get-Content` 读中文需显式传 `-Encoding UTF8`。
+- **`human.table_edit` 在 `preview.133` 无前端表格编辑 UI**：核查 `IDC AI Pro 0.0.2-preview.133` 服务端（`1590.js`/`7513.js`）与前端（`.next/static` 零匹配）证实，`human.table_edit` 仅为 WorkPackage 阶段执行器，当前版本会被服务端直接降级为 `free_text` +「确认修改并保存 / 取消并终止」按钮，无在线表格网格编辑器；且 Windows Excel 双击无 BOM 的 UTF-8 CSV 会中文乱码。因此批量台账编辑主入口正式锁定为**受管 Node 导出 `.xlsx`（或带 UTF-8 BOM 的 `.csv`）模板 → Excel 编辑 → `base_revision` CAS Diff 校验入库**，仅单条审批/确认走 `human.confirm` / `human.form`。
+
 ## 2026-12-03 — IDC AI Pro r8.1 OOXML 包根解析、双目录发布固定与超时强杀恢复根因
 
 - **标准 `openpyxl` 工作簿采用 OPC 包根关系 `/xl/worksheets/sheet1.xml`**：`services/xlsx_preview.py:_relationship_target` 此前仅允许相对 `xl/` 路径（`worksheets/sheet1.xml`），导致 `openpyxl` 生成的标准 47 列 TDC/iBOM 明文工作簿被误判越界返回 `21 / invalid_table`、48 列汇总表丢失定向提示。已改为支持包根 `/xl/` 规范化并校验目标严格留在 ZIP `xl/` 内，同时 `_read_sheet_names_and_paths` 对空 `name`/`r:id`/`Target` fail-closed 抛 `REASON_CORRUPT_ZIP` 防止静默串表。

@@ -5,6 +5,36 @@ delete. Per-plan rulings stay in their SDD ledger (`.superpowers/sdd/…`, local
 and get promoted here once they prove durable. Newest first. Keep entries
 short: decision, why, cost if violated, source pointer.
 
+## 2026-12-08 — 冻结 AI Pro 范围（保留 VSE-WebUI、取消 P1′/P2′ 界面重构）与 P0′ G3 低成本收尾
+
+- **决定 A（立刻冻结范围，进入只维护不扩张稳定态）**：正式取消原定 P1′/P2′「在 IDC AI Pro 内重造整套业务界面并下线 `VSE-WebUI`」计划，同步停止投入 AI Pro 抽屉静态 HTML 看板打磨；`VSE-WebUI` 继续作为完整工程界面主力保留，IDC AI Pro 侧能力维持现有 `r8.1` + `P0′` 离线签署日报、花名册 CAS 维护与 0 Token 脚本自动化成果，只做必要缺陷维护不再扩张新 UI 模块。
+- **决定 B（仅收尾 G3 加密终端实测暴露的 3 项小缺陷）**：
+  1. `tools/aipro/p0_templates/run_p0_smoke.ps1` 移除全部 PowerShell `Copy-Item` 与 `.NET System.IO.File` 写/复制操作，统一经受管 `$NodeExe` 明文复制/写盘并校验无 16B DLP 容器头（解决加密终端上 51/79 个副本文件被套容器头触发 `E_DLP_CONTAINER`）；
+  2. `tools/aipro/runtime/db.mjs` 与 `sign_daily_service.mjs` 全部 7 处 `createPrivateTempDir()` 调用统一切换为规范化真实长路径 `.real`（根治 Windows 8.3 短名 `%TEMP%` 如 `L21500~1` 触发 `E_UNSAFE_PATH`）；
+  3. `tools/aipro/runtime/session_bridge.mjs` 兼容真实 `connectors-user/<site>/credentials.json` 中的非空 `cookies` 对象/数组形态（`authExpired === true` 阻断有效判定），显式披露 `missingCredentials` / `missingCredentialSites` 及含非空 `password` 键的只读键名告警 `unsafePasswordSites`（`tokenValuesExposed` 恒为 `0`）。
+- **为什么**：IDC AI Pro 客户端经实证存在 `program-manifest.json` 逐文件 SHA-256 锁定且无第三方侧边栏/前端插件挂载口，在抽屉里硬造复杂静态 HTML 看板体验与投入产出比均不如保留成熟 `VSE-WebUI`，同时 G3 实测已证明现有 P0′ 核心计算与明文落盘闭环和 `r8.1` 逐字节一致，低成本清零 3 项环境缺陷即可稳定封板。
+- **违反代价**：继续投入 P1′/P2′ 会在受限的客户端预览抽屉里重造脆弱 UI、偏离核心业务收益，且引发额外维护负担。
+- **来源**：2026-12-08 用户范围冻结拍板、IDC AI Pro 客户端 `program-manifest.json` 实机只读核验、以及公司加密终端 G3 签收实测报告。
+
+## 2026-12-07 — Phase 0 加密终端实机验证补充裁决（S1/S3/S6 通道定型）
+
+- **决定 A（正式淘汰 Windows `schtasks`，调度主通道锁定为 IDC AI Pro 原生脚本型自动化 Trigger）**：公司授权终端实测证实，Windows 任务计划虽允许注册与 `/Query`，但用户上下文任务动作被终端安全策略静默拦截（事件日志仅有 110 实例启动 / 325 排队，无 129 启动进程 / 200 启动操作，零文件产出）；而同一脚本经 IDC AI Pro 原生 `Prepare automation`（`target.kind = "script"`, `summarizeWithAi = false`）在立即运行与定时触发两次实测中均完整拉起并产出明文 `PASS` 报告，且宿主原生内置 `misfire = "fire_once"` 启动漏跑补偿。后续 P0′–P2′ 定时同步/归档一律采用 AI Pro 原生脚本型自动化作为唯一调度通道，`script.command` 中的路径一律展开为绝对路径（避免 `$env:*` 未展开成字面量目录）。
+- **决定 B（锁定 `D:\vse-aipro-runtime` + `node:sqlite` WAL 及全链路受管 Node 落盘）**：真实业务目录 `D:\vse-aipro-runtime` 下 `WAL`/`DELETE` 模式各 100 事务、10 次三阶段 `SIGKILL` 恢复 `confirmedLost=0`、`integrity=ok`、库头为纯明文 `53514c69746520666f726d6174203300`（`isDLP=false`）、托管 Python 只读回读 `PASS`；同时实证普通进程直接复制成品会被套 1024 B 加密容器头而受管 `node.exe` 写出为纯明文，故除写库外，所有产物复制/发布/归档同样强制走受管 `node.exe`。
+- **决定 C（`B-1′` 只读令牌桥与 Phase 0 6/6 全面通关）**：公司终端 `-LiveAuditMode -Only S3` 实测 `ecmTokens` 为 `readable=1, tokenShape=1, encryptedV1=0, rejected=0`，`connectorsUser` 为 `readable=1, encryptedV1=0`，确认本机无 `v1:` 密文锁死；随后完成 S5 看板/明文 `.xlsx` 宿主预览实测、`human.table_edit` 无前端 UI 双路淘汰（批量台账锁定 `.xlsx` 或 UTF-8 BOM `.csv` 模板 + `base_revision` CAS Diff）、S6 原生脚本自动化 0 新会话 / 0 Token 确认，以及 S2 浏览器直导真实 47 列 iBOM 数模报表 `S2-ibom-header: PASS`（`columns=47, parser=repository`）。Phase 0 全部 6 项门禁正式签收 `Go`，获准进入 P0′ 实施。
+- **为什么**：公司终端 DLP 放行边界与安全策略无法靠开发机模拟推断，必须以真实授权终端的二进制头、事件日志与只读元数据审计为唯一依据。
+- **违反代价**：继续押注 `schtasks` 会导致后台同步在生产终端静默零执行；使用非受管进程复制/落盘产物会导致用户双击打不开加密容器文件。
+- **来源**：2026-12-07 公司加密终端官方完整基线（20/20 SHA-256 核对一致）实机报告 `S1_business_dir_phase0-report.json`、S3 LiveAudit、S6 原生脚本自动化双次实测与 `E:\IDC AI PRO\...\2049.js` / `2144.js` 源码实证。
+
+## 2026-12-07 — IDC AI Pro 全量迁移架构定案（修订版方案一 v2：`A-1″ + B-2/B-1′`）与 TIR 50 列内存 fail-closed 门禁
+
+- **决定 A（单写受管 Node 权威库 + 无状态 Python 计算，严禁 Python 写 SQLite）**：全面迁移淘汰 VSE-WebUI 时，新建工作区状态库 `vse_state.sqlite` 的建表、迁移、快照写入、台账更新与租约互斥一律由 AI Pro 受管 `node.exe`（Node 22 原生 `node:sqlite` `DatabaseSync`）独占单写；托管 `python.exe` 保持无状态纯内存计算管道，严禁直接写库或落成品文件，避免公司终端 DLP 按进程放行差异触发密文容器头 `17da5fa0...` 损毁 SQLite/WAL。
+- **决定 B（0 密码存储 + 跨运行持久熔断，去 `Pi Extension` 强耦合）**：iBOM 连接器严禁使用 `cookie-login` 或保存 `loginId`/`password`（防止 `/api/connectors/status` 10s 缓存轮询在改密 20s 内连撞 3 次触发 `USER_PASSWORD_LOCK_NUMBER=3` 永久锁号）；后台零额度脚本密码提交预算 = `0`，遇 `401`/`403`/`302`/登录页立即持久化 `needs_reauth` 熔断。鉴于受管发行版无 `/api/plugins` 前端 UI 且 WorkPackage 沙箱不识别第三方 `Pi Extension`，统一采用「单一本地目录受管 Node CLI + Skill + WorkPackage」主力载体（消灭 3× `vse_core` 副本分裂）。
+- **决定 C（分叉 A 升级 `A-1″` + 分叉 B 采纳 `B-2` 优先/`B-1′` 可拔插只读令牌桥）**：看板严守 `generative-ui` ≤400 KiB 预聚合驾驶舱 + 伴随明文 `.xlsx` 交 AI Pro 原生 10 MiB Office 预览器，否决本地微面板（A-3 被 Electron 导航守卫踢出外部浏览器）；台账维护统一走 `vse_state.sqlite` 唯一真源 + `base_revision` CAS 乐观锁 Diff 提交（支持原生 `human.form`/`human.table_edit` 与 Excel/CSV 模板双入口）。取数层取消“复用内置 `ebom`/`ecm`/`rdplatform` 直拉项目报表”误设，iBOM 走官方导出包/声明式通道（`B-2`），Aras（EWO 51/111 列、PAA、NCR 进度/费用）与帆软 TIR 经 Phase 0 实机验证后可启用隔离的只读令牌桥 `SessionBridgeReader`（`B-1′`，严禁触碰受控 Chrome Profile 与刷新 `refreshToken`，遇 `v1:` 密文自动 fail-closed 退回人工/官方交接）。
+- **决定 D（TIR 导出表头门禁先修后迁，先过 Phase 0 Spike 再动工 P0′）**：`plugins/tir_report/service.py` 改为 `read_xlsx_header_row_bytes` 纯内存 50 列校验（零临时文件 `check.xlsx`），表头失配先于写归档与递增 `run_id` 直接 fail-closed 抛 `header_mismatch` 并纳入 `AUTO_STOP_CODES` 当日熔断。全量实施与 VSE-WebUI 退役须先在公司加密终端跑完 `tools/aipro/phase0_spike/run_phase0_spike.ps1` 与 `docs/PHASE0_SPIKE_ACCEPTANCE_20261207.md`（S1–S6 + r8.1 待签项 + iBOM 0A/0B + ≥14 天并行对账）。
+- **为什么**：6.2 Astra 与 Carbon 双盲只读评审穿透 `IDC AI Pro 0.0.2-preview.133` 与现仓源码，证实原方案存在内置连接器能力误判、Python 写 WAL 撞 DLP、iBOM 20s 锁号、Chrome Profile 锁死与 TIR 假门禁等阻断风险。
+- **违反代价**：SQLite/WAL 遭 DLP 容器化损毁、员工/服务账号永久锁号、大看板触发 HTTP 413、台账双写静默覆盖、错表头 TIR 污染成功缓存。
+- **来源**：2026-12-07 6.2 Astra (`high`) 与 Carbon (`high`) 双路只读方案评审、用户拍板冻结方案一 v2，以及 6.2 Sol 交付的 `tools/aipro/phase0_spike/` + `docs/PHASE0_SPIKE_ACCEPTANCE_20261207.md` + `tests/test_aipro_phase0_spike.py`。
+
 ## 2026-12-03 — IDC AI Pro r8.1 官方导出工作包协作边界（路线 A 定案）与发布原子加固
 
 - **决定 A（采用路线 A 松耦合交接，否决路线 C 兼容 48 列汇总表，暂缓路线 B）**：官方新建导出工作包 `digital-model-review-export`（v1.0.0）与 `vse-sign-daily-digest` 之间**只交接 Stage 1 原始 47 列导出件**（双源分别挂入 `report_file`=iBOM 与 `tdc_report_file`=TDC 并显式绑定业务日）。永久拒绝直接兼容 Stage 2 的 48 列汇总表（首列被改名“实例号”且手删 48 列会被误认 TDC；三元组首行去重不可逆丢失同单多行字段与原文件哈希）；仅在严格命中 48 列汇总表头时维持 `21 / invalid_table` 并附加定向提示。路线 B（直接内嵌或上游连接器强耦合）延后至 `C1-5c` 宿主真机签收后再评估。
