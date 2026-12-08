@@ -43,10 +43,9 @@ STATUS_PUBLISHED = "已发布"
 STATUS_CANCELLED = "取消"
 STATUS_IBOM_DRAFT = "草稿"
 STATUS_IBOM_RETURNED = "退回"
-DONE_STATUSES = frozenset({STATUS_DONE, STATUS_PUBLISHED})
-DISCARDED_STATUSES = frozenset({STATUS_DISCARDED, STATUS_CANCELLED})
 #: 见过的在途状态值；其余取值也按在途处理，但记为异常（P6）。
-KNOWN_IN_FLIGHT_STATUSES = frozenset({"进行中", "审批中", STATUS_IBOM_DRAFT, STATUS_IBOM_RETURNED})
+KNOWN_IN_FLIGHT_STATUSES = frozenset({"进行中", "审批中"})
+IBOM_IN_FLIGHT_STATUSES = KNOWN_IN_FLIGHT_STATUSES | {STATUS_IBOM_DRAFT, STATUS_IBOM_RETURNED}
 
 #: 数据来源（快照行 dimensions.sourceSystem / 本地导入的表头变体）。iBOM 报表的应签/已签/未签
 #: 按「人」去重，与 TDC 的「人次」口径不同（2026-11-19 决策 C5：沿用人次）：iBOM 单的计数由
@@ -232,14 +231,20 @@ class Flow:
     countersign_signed: int = 0
     add_sign_count: int = 0
     source: str = SOURCE_TDC
+    #: 同单多行角色/加签标记冲突（顺序无关：任两行角色或加签 token/签署标记不同即为 True）。
+    signers_conflict: bool = False
 
     @property
     def is_done(self) -> bool:
-        return self.status in DONE_STATUSES
+        return self.status == STATUS_DONE or (self.source == SOURCE_IBOM and self.status == STATUS_PUBLISHED)
+
+    @property
+    def is_discarded(self) -> bool:
+        return self.status == STATUS_DISCARDED or (self.source == SOURCE_IBOM and self.status == STATUS_CANCELLED)
 
     @property
     def in_flight(self) -> bool:
-        return self.status not in DONE_STATUSES and self.status not in DISCARDED_STATUSES
+        return not self.is_done and not self.is_discarded
 
     @property
     def is_complete(self) -> bool:
@@ -292,9 +297,9 @@ class Flow:
     @property
     def stage(self) -> str:
         """T1–T6，取第一条成立的。iBOM 的草稿/退回先按状态定阶段（还没进流程或已退回发起人）。"""
-        if self.status == STATUS_IBOM_DRAFT:
+        if self.source == SOURCE_IBOM and self.status == STATUS_IBOM_DRAFT:
             return STAGE_DRAFT
-        if self.status == STATUS_IBOM_RETURNED:
+        if self.source == SOURCE_IBOM and self.status == STATUS_IBOM_RETURNED:
             return STAGE_RETURNED
         if not self.pending:
             if not self.unsigned():
@@ -338,6 +343,7 @@ def build_flows(rows: Iterable[Mapping[str, Any]]) -> ParseResult:
     flows: dict[str, Flow] = {}
     anomalies: list[dict[str, str]] = []
     row_marks: dict[str, set[tuple[str, str, bool]]] = {}
+    row_token_sigs: dict[str, tuple[tuple[str, tuple[tuple[str, bool], ...]], ...]] = {}
     for index, row in enumerate(rows):
         serial = _text(row.get("流水单号"))
         if not serial:
@@ -359,11 +365,15 @@ def build_flows(rows: Iterable[Mapping[str, Any]]) -> ParseResult:
                 pending=[name for name, _ in parse_people(row.get("待审批人员"))],
                 source=SOURCE_IBOM if _text(row.get(SOURCE_KEY)) == SOURCE_IBOM else SOURCE_TDC,
             )
-        elif (_int(row.get("应签人数")), _int(row.get("已签人数"))) != (flow.required, flow.signed):
+        elif flow.source != SOURCE_IBOM and (
+            _int(row.get("应签人数")), _int(row.get("已签人数"))
+        ) != (flow.required, flow.signed):
             anomalies.append({"serial": serial, "kind": "rowCountsDiffer", "text": "各行签署人数不一致，取第一行"})
         marks: set[tuple[str, str, bool]] = set()
+        token_entries: list[tuple[str, tuple[tuple[str, bool], ...]]] = []
         for column in ROLE_COLUMNS:
             tokens = parse_tokens(row.get(column))
+            token_entries.append((column, tuple(tokens)))
             if first_row:
                 unsigned_tokens = sum(1 for _, unsigned in tokens if unsigned)
                 flow.role_count += len(tokens)
@@ -375,8 +385,9 @@ def build_flows(rows: Iterable[Mapping[str, Any]]) -> ParseResult:
                 key = (column, name)
                 flow.roles[key] = flow.roles.get(key, True) and signed
                 marks.add((column, name, signed))
+        add_tokens = parse_tokens(row.get(ADD_SIGN_COLUMN))
+        token_entries.append((ADD_SIGN_COLUMN, tuple(add_tokens)))
         if first_row:
-            add_tokens = parse_tokens(row.get(ADD_SIGN_COLUMN))
             flow.add_sign_count += len(add_tokens)
             flow.role_unsigned_count += sum(1 for _, unsigned in add_tokens if unsigned)
         for name, signed in parse_people(row.get(ADD_SIGN_COLUMN)):
@@ -384,18 +395,25 @@ def build_flows(rows: Iterable[Mapping[str, Any]]) -> ParseResult:
             marks.add((ADD_SIGN_COLUMN, name, signed))
         previous = row_marks.setdefault(serial, marks)
         if previous is not marks and previous != marks:
+            flow.signers_conflict = True
             anomalies.append({"serial": serial, "kind": "rowSignersDiffer", "text": "各行签署状态不一致，任一行未签即未签"})
+        token_sig = tuple(token_entries)
+        prev_sig = row_token_sigs.setdefault(serial, token_sig)
+        if prev_sig is not token_sig and prev_sig != token_sig:
+            flow.signers_conflict = True
         part_no = _text(row.get("零件号"))
         flow.parts.setdefault(part_no or f"#row{index}", _text(row.get("零件名称")))
     result = []
     for flow in flows.values():
-        if flow.status in DISCARDED_STATUSES:
+        if flow.is_discarded:
             continue
-        if flow.status not in DONE_STATUSES and flow.status not in KNOWN_IN_FLIGHT_STATUSES:
+        ibom = flow.source == SOURCE_IBOM
+        known = IBOM_IN_FLIGHT_STATUSES if ibom else KNOWN_IN_FLIGHT_STATUSES
+        if not flow.is_done and flow.status not in known:
             anomalies.append({"serial": flow.serial, "kind": "unknownStatus", "text": f"没见过的状态「{flow.status}」，按在途处理"})
-        if flow.source == SOURCE_IBOM:
+        if ibom:
             _recount_by_role_columns(flow)
-        if flow.in_flight and flow.no_pending and flow.status != STATUS_IBOM_DRAFT:
+        if flow.in_flight and flow.no_pending and not (ibom and flow.status == STATUS_IBOM_DRAFT):
             anomalies.append({"serial": flow.serial, "kind": "pendingEmpty",
                               "text": "有人未签但待审批人员为空，当前待办人显示「—」"})
         if flow.role_count + flow.add_sign_count != flow.required:

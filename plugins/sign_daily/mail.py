@@ -21,6 +21,8 @@ from decimal import Decimal, InvalidOperation
 from email.utils import getaddresses
 from typing import Any, Mapping, Sequence
 
+from core.time_rules import interpret_naive, to_beijing
+
 CHARTS = (
     ("external", "图1 外区域会签未签单情况"),
     ("sections", "图2 内部科室会签未签单情况"),
@@ -166,7 +168,10 @@ def chart_keys_with_data(report: Mapping[str, Any]) -> list[str]:
     return [key for key, _ in CHARTS if report["charts"].get(key)]
 
 
-def render_html(report: Mapping[str, Any], texts: Mapping[str, Any], thresholds: Mapping[str, Any]) -> str:
+def render_html(
+    report: Mapping[str, Any], texts: Mapping[str, Any], thresholds: Mapping[str, Any],
+    *, chart_legends: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     data_time = format_data_time(report)
     parts = [f'<div style="{_FONT}line-height:1.7;">', f"<p>{_e(texts.get('greeting') or '各位领导、同事：')}</p>"]
     parts.append("<p>" + "<br>".join(_e(line) for line in report["summaryLines"]) + "</p>")
@@ -176,6 +181,12 @@ def render_html(report: Mapping[str, Any], texts: Mapping[str, Any], thresholds:
         parts.append(f"<p>{_link_html(line)}</p>")
     for key, title in CHARTS:
         parts.append(_chart_html(key, title, report["charts"].get(key) or [], data_time))
+        if chart_legends and chart_legends.get(key):
+            parts.append("<p>编号 — 分组 — 人员 — 份数</p><ul>")
+            parts.extend(f"<li>{_e(line)}</li>" for line in chart_legends[key])
+            parts.append("</ul>")
+    if chart_legends is not None:
+        parts.append(progress_html(report.get("progress"), report.get("baseDate")))
     parts.append("<p><b>在途流程签署明细</b></p>")
     parts.append(_table_html(report["flows"], thresholds))
     parts.append("</div>")
@@ -382,15 +393,15 @@ def progress_text(progress: Mapping[str, Any] | None, base_date: Any = None) -> 
 
 
 def format_data_time(report: Mapping[str, Any]) -> str:
-    """抓取时间按本机时区显示到分钟（与数据日期同一时区）；解析不了就显示数据日期。"""
+    """抓取时间按北京时间显示到分钟；解析不了就显示数据日期。"""
     text = str(report.get("snapshotAt") or "")
     try:
         moment = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
     except ValueError:
         return str(report.get("dataDate") or "")
-    if moment.tzinfo is not None:
-        moment = moment.astimezone()
-    return moment.strftime("%Y-%m-%d %H:%M")
+    if moment.tzinfo is None:
+        moment = interpret_naive(moment, "tdc").dt
+    return to_beijing(moment).strftime("%Y-%m-%d %H:%M")
 
 
 # ── 收件人（§8）──────────────────────────────────────────────────────

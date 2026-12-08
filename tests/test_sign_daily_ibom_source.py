@@ -9,6 +9,16 @@
 
 from __future__ import annotations
 
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+
+from services.deliverable_form_analysis import build_form_snapshot
+from services.tdc_official_rows import official_contract_headers, variant_file_headers
+from tests.test_ewo_official_rows import write_workbook
+from tests.test_plugin_sign_daily import API, HEADERS, SCOPE, _ok, _rows, client  # noqa: F401
 from tests.test_sign_daily_rules import R, _row
 
 IBOM = {R.SOURCE_KEY: R.SOURCE_IBOM}
@@ -106,22 +116,21 @@ def test_load_source_carries_source_from_snapshot_dimensions(monkeypatch):
 
 # ── 阶段 4：本地导入认 iBOM 报表表头 ───────────────────────────────────
 
-from datetime import date  # noqa: E402
-
-import pytest  # noqa: E402
-
-from services.tdc_official_rows import official_contract_headers, variant_file_headers  # noqa: E402
-from tests.test_data_model_dual_source import ibom_row, xlsx_bytes  # noqa: E402
-
 LABELS = official_contract_headers("data_model")
 
 
 def ibom_matrix(header=None):
     header = header or variant_file_headers("data_model", "ibom")
-    row = ibom_row("3D-90", "P1")
+    row = _row("S1", 状态="审批中")
     row.update({"造型": "甲(未签)", "总体工程": "甲(未签)、乙", "设计工程师": "丙", "应签人数": "3",
                 "已签人数": "2", "未签人数": "1", "签署率": "66.67%", "待审批人员": "甲"})
-    return [header, ["1"] + [row[label] for label in LABELS[1:]]]
+    return [header, ["1"] + [row.get(label, "") for label in LABELS[1:]]]
+
+
+def xlsx_bytes(matrix):
+    with BytesIO() as output:
+        write_workbook(output, matrix[0], matrix[1:])
+        return output.getvalue()
 
 
 def utf16_txt(matrix):
@@ -143,7 +152,7 @@ def test_manual_import_accepts_ibom_report_and_recounts(name, payload):
     assert all(record[R.SOURCE_KEY] == R.SOURCE_IBOM for record in source.records)
     flow = R.build_flows(source.records).flows[0]
     assert (flow.required, flow.signed, flow.unsigned_count) == (4, 2, 2)
-    meta = module.import_meta(__import__("pathlib").Path(name), source, name=name, digest="0" * 64)
+    meta = module.import_meta(Path(name), source, name=name, digest="0" * 64)
     assert meta["sourceVariant"] == "ibom"
     assert "iBOM" in meta["note"]
 
@@ -154,7 +163,7 @@ def test_manual_import_tdc_report_unchanged():
     matrix[1][0] = "54110920"
     source = module.source_from_bytes(xlsx_bytes(matrix), date(2026, 11, 20), name="tdc.xlsx")
     assert R.SOURCE_KEY not in source.records[0]
-    meta = module.import_meta(__import__("pathlib").Path("tdc.xlsx"), source, name="tdc.xlsx", digest="0" * 64)
+    meta = module.import_meta(Path("tdc.xlsx"), source, name="tdc.xlsx", digest="0" * 64)
     assert meta["sourceVariant"] == "tdc"
 
 
@@ -194,9 +203,6 @@ def test_excel_proxy_keeps_ibom_numeric_columns_as_text():
 
 # ── 一键生成：快照里的 iBOM 单走人次口径并显示来源计数 ─────────────────
 
-from tests.test_plugin_sign_daily import API, HEADERS, SCOPE, _ok, _rows, client  # noqa: E402,F401
-from services.deliverable_form_analysis import build_form_snapshot  # noqa: E402
-
 
 def test_generate_reports_source_counts_for_dual_source_snapshot(client):  # noqa: F811
     _, http, db, _today = client
@@ -227,3 +233,95 @@ def test_scan_dir_outside_roots_does_not_reveal_existence(tmp_path):
     with pytest.raises(module.ManualImportError) as info:
         module.resolve_scan_dir(str(allowed / "nope"), default_dir=allowed)
     assert info.value.code == "E_DIR_MISSING"
+
+
+def test_ibom_multiline_signer_conflict_blocks_regardless_of_row_order():
+    from plugins.sign_daily import service as S
+    from services.agent_cli.sign_fixture import MemoryBaseline
+
+    signed_row = {**_row("S1", 零件号="P1", 状态="审批中", 造型="甲", 车身="甲", 待审批人员="", **IBOM), "项目/车型": "P-TEST"}
+    unsigned_row = {**_row("S1", 零件号="P2", 状态="审批中", 造型="甲", 车身="甲(未签)", 待审批人员="甲", **IBOM), "项目/车型": "P-TEST"}
+    for ordered in ([signed_row, unsigned_row], [unsigned_row, signed_row]):
+        parsed = R.build_flows(ordered)
+        assert parsed.flows[0].signers_conflict is True
+        source = S.SourceData(ordered, None, date(2026, 12, 1))
+        raw = S.compose(
+            MemoryBaseline("P-TEST", None), source, S.Scope(["P-TEST"], []),
+            region="人工导入", effective=S.Effective(R.Roster([("甲", "车身科")]), [], R.Vocabulary()),
+            save_snapshot=False, today=date(2026, 12, 1), status_gate_enabled=True,
+        )
+        assert raw["exportBlocked"] is True
+        assert raw["signerConflicts"] == ["S1"]
+        assert any(n["kind"] == "ibomSignerConflict" and n["blocking"] for n in raw["notices"])
+
+
+def test_baseline_gates_enforce_long_cycle_and_numeric_status():
+    from plugins.sign_daily import service as S
+    from services.agent_cli.sign_fixture import MemoryBaseline
+
+    today_row = {**_row("S1", 零件号="P1", 零件名称="普通支架", 状态="审批中", 车身="甲(未签)", 待审批人员="甲", **IBOM), "项目/车型": "P-TEST"}
+    base_lc_row = {**_row("S0", 零件号="P0", 零件名称="前保险杠本体", 状态="已发布", 车身="甲", **IBOM), "项目/车型": "P-TEST"}
+    base_num_row = {**_row("S2", 零件号="P2", 零件名称="普通支架", 状态="3", 车身="甲(未签)", 待审批人员="甲", **IBOM), "项目/车型": "P-TEST"}
+    effective = S.Effective.seeds()
+
+    source = S.SourceData([today_row], None, date(2026, 12, 2))
+    base_lc = S.SourceData([today_row, base_lc_row], None, date(2026, 12, 1))
+    raw_lc = S.compose(
+        MemoryBaseline("P-TEST", base_lc), source, S.Scope(["P-TEST"], []),
+        region="人工导入", effective=effective, save_snapshot=False,
+        today=date(2026, 12, 2), status_gate_enabled=True, baseline_date=date(2026, 12, 1),
+    )
+    assert raw_lc["exportBlocked"] is True
+    assert any(item.get("inBaselineOnly") is True and item.get("baselineFlows") == 1 for item in raw_lc["longCycle"]["review"])
+
+    base_num = S.SourceData([today_row, base_num_row], None, date(2026, 12, 1))
+    raw_num = S.compose(
+        MemoryBaseline("P-TEST", base_num), source, S.Scope(["P-TEST"], []),
+        region="人工导入", effective=effective, save_snapshot=False,
+        today=date(2026, 12, 2), status_gate_enabled=True, baseline_date=date(2026, 12, 1),
+    )
+    assert raw_num["statusGate"]["blocked"] is True
+    assert any(c["code"] == "3" for c in raw_num["statusGate"]["codes"])
+
+
+def test_normalize_form_rows_round_trips_ibom_source_system(monkeypatch):
+    from plugins.sign_daily import service as S
+    from services.deliverable_form_analysis._impl import SOURCE_SYSTEM_KEY, form_definition, normalize_form_rows
+    from services.agent_cli.sign_fixture import MemoryBaseline
+
+    defn = form_definition("tdc_data_model")
+    row = _row(
+        "S-RT-1", 零件号="P1", 零件名称="普通支架", 状态="审批中",
+        造型="甲(未签)", 总体工程="甲(未签)、乙", 设计工程师="丙", 待审批人员="甲",
+        应签人数="3", 已签人数="2", 未签人数="1", 签署率="66.67%",
+    )
+    row["项目/车型"] = "P-TEST"
+    row[SOURCE_SYSTEM_KEY] = "ibom"
+    bad_row = {**row, "流水单号": "S-RT-2", SOURCE_SYSTEM_KEY: "untrusted"}
+    rows_norm = normalize_form_rows(
+        "tdc_data_model", [row, bad_row], snapshot_at="2026-12-01T08:00:00+08:00",
+    )
+    assert rows_norm[0]["dimensions"].get("sourceSystem") == "ibom"
+    assert "sourceSystem" not in rows_norm[1]["dimensions"]
+
+    headers = defn["headerRows"][defn["dataHeaderRow"]]
+    snap = {"id": 9, "snapshot_at": "2026-12-01T08:00:00+08:00", "schema_json": "{}"}
+
+    class _DB:
+        def get_latest_deliverable_form_snapshot(self, key):
+            return snap
+
+        def list_deliverable_form_snapshots(self, key, limit=60):
+            return [snap]
+
+        def list_deliverable_form_snapshot_rows(self, snapshot_id):
+            return [rows_norm[0]]
+
+    source = S.load_source(_DB(), lambda _snap: headers)
+    assert source.records[0][R.SOURCE_KEY] == R.SOURCE_IBOM
+    raw = S.compose(
+        MemoryBaseline("P-TEST", None), source, S.Scope(["P-TEST"], []),
+        region="定时归档", effective=S.Effective(R.Roster([("甲", "车身科")]), [], R.Vocabulary()),
+        save_snapshot=False, today=date(2026, 12, 1), status_gate_enabled=True,
+    )
+    assert raw["sourceCounts"] == {"tdc": 0, "ibom": 1}

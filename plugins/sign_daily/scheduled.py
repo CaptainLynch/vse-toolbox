@@ -42,7 +42,7 @@ from . import service as S
 logger = logging.getLogger("vse_toolbox.sign_daily.scheduled")
 
 #: 日报作业的 project_id：槽键 ``projectId`` 段，与其它项目/作业互不干扰。
-DAILY_PROJECT_ID = "sign-daily"
+DAILY_PROJECT_ID = S.SCHEDULED_PROJECT_ID
 
 #: 未配置区域时的默认值（与既有 /generate 的默认一致）。
 DEFAULT_REGION = "车体区域"
@@ -239,6 +239,7 @@ def build_report(
         "scopeKey": key,
         "texts": dict(texts),
         "thresholds": config["thresholds"],
+        "chartColors": config.get("chartColors"),
         "html": M.render_html(result, texts, config["thresholds"]),
         "text": M.render_text(result, texts),
         "chartsWithData": M.chart_keys_with_data(result),

@@ -10,6 +10,7 @@ from core.diagnostic_recording import emit, observed
 
 import calendar
 import hashlib
+import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -22,8 +23,10 @@ from core.report_contracts import (
     table_payload,
 )
 from core.report_cost_values import (
+    COST_METRIC_LABELS,
     NCR_COST_LABELS as _NCR_COST_LABELS,
     parse_cost_value,
+    sum_cost_metrics,
 )
 from core.section_rollup import (
     resolve_section,
@@ -1434,7 +1437,7 @@ def normalize_form_rows(
             2000,
         )
         # TDC + iBOM 双源合并（services/data_model_dual_source）在行上留下保留键
-        # ``_sourceSystem``；只在出现时写入维度，单源与历史快照的维度保持不变。
+        # ``_sourceSystem``；只在数模报表且命中白名单时写入维度，单源与历史快照的维度保持不变。
         source_system = source.get(SOURCE_SYSTEM_KEY)
         if report == "tdc_data_model" and source_system in SOURCE_SYSTEMS:
             dimensions = {**dimensions, "sourceSystem": source_system}
@@ -1648,7 +1651,8 @@ def _data_model_link_payload(
     for vehicle, serials in links_by_vehicle.items():
         resolved = links.resolve_links(serials, rows, definition)
         matched = {
-            str(item["instance"]) for item in resolved if item["status"] == links.LINK_MATCHED
+            links.instance_key(item["instance"], item["serial"])
+            for item in resolved if item["status"] == links.LINK_MATCHED
         }
         links.relabel_linked_rows(rows, vehicle, matched, definition)
 
@@ -2066,6 +2070,65 @@ def _attach_section_rollup_target(
     raw = dimensions.get("section") if isinstance(dimensions, Mapping) else None
     updated["sectionRollupTarget"] = resolve_section(raw, rollup) or unassigned_label()
     return updated
+
+
+def physical_cost_metrics(rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], bool]:
+    """Adapt physical NCR detail rows to the shared four-metric cost calculation."""
+    sources = (("investment", "estimate"), ("investment", "approved"),
+               ("vehicleChange", "estimate"), ("vehicleChange", "approved"))
+    amounts = []
+    invalid = False
+    for row in rows:
+        original = row.get("cost") or {}
+        values = {}
+        for (_, label, _), (group, field) in zip(COST_METRIC_LABELS, sources):
+            values_by_group = original.get(group) if isinstance(original, Mapping) else None
+            try:
+                value = parse_cost_value(values_by_group.get(field)) if isinstance(values_by_group, Mapping) else None
+            except OverflowError:
+                value, invalid = None, True
+            if value is not None and not math.isfinite(value):
+                value, invalid = None, True
+            values[label] = value
+        amounts.append(values)
+    metrics = sum_cost_metrics(amounts)
+    result = {}
+    for key, _, unit in COST_METRIC_LABELS:
+        amount = metrics[key]["sum"]
+        if amount is not None and not math.isfinite(amount):
+            amount, invalid = None, True
+        result[key] = {"amount": amount, "count": metrics[key]["count"], "unit": unit}
+    return result, invalid
+
+
+def project_read_rows(form_key, rows, definition, *, day):
+    """Rebuild saved-row metric dimensions and apply the snapshot business day."""
+    copies = [{**row, "dimensions": dict(row["dimensions"])} for row in rows]
+    for row in copies:
+        dimensions = row["dimensions"]
+        for key in ("status", "department", "section", "model", "stage"):
+            if key not in dimensions and row.get(f"{key}_key"):
+                dimensions[key] = row[f"{key}_key"]
+        label = {"tdc_data_model": "项目/车型", "tdc_sor": "车型项目"}.get(form_key)
+        if label and not dimensions.get("stage"):
+            dimensions["stage"] = _positional_value(row["values"], definition, label)
+        if form_key == "tdc_data_model" and not dimensions.get("status"):
+            dimensions["status"] = _positional_value(row["values"], definition, "状态")
+    enriched = _enrich_data_model_dimensions(form_key, copies)
+    report = _report_type(form_key)
+    normalized = _metric_rows(report, enriched)
+    result = []
+    for row in normalized:
+        projected = dict(row)
+        if report == "tdc_sor" and not projected.get("stageStart"):
+            projected["stageStart"] = row.get("submittedDate")
+        if row["overdueState"] != "not_applicable":
+            state = _recomputed_overdue_state(
+                form_key, projected, definition, snapshot_at=day.isoformat(), stage_days=None, late_days=None,
+            )
+            projected["overdueState"] = state if state != "not_applicable" or form_key == "aras_ncr_detail" else "unknown"
+        result.append(projected)
+    return result
 
 
 def _cost_summary(

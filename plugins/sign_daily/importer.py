@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from services import data_model_watchlist as W
 from services.tdc_official_rows import (
@@ -43,8 +43,8 @@ from services.tdc_official_rows import (
     official_contract_headers,
     official_rows_from_matrix,
     read_official_tdc_matrix_from_bytes,
-    read_official_tdc_rows_from_bytes,
     VARIANT_IBOM,
+    VARIANT_TDC,
     variant_file_headers,
 )
 from services.tdc_text_rows import ENCODING_GBK, text_encoding_label
@@ -263,32 +263,29 @@ def _read_bounded(path: Path) -> bytes:
     return data
 
 
-def _tag_ibom(rows: tuple[dict[str, object], ...]) -> tuple[dict[str, object], ...]:
-    return tuple({**row, V.SOURCE_KEY: V.SOURCE_IBOM} for row in rows)
+def _header_variant(header: Sequence[object]) -> str:
+    # 只有第 0 列决定候选模板，完整表头仍须通过逐字、逐序校验。
+    return VARIANT_IBOM if header and header[0] == "序号" else VARIANT_TDC
 
 
 def _rows_from_bytes(data: bytes, name: str | os.PathLike[str]) -> tuple[dict[str, object], ...]:
     """字节 → 契约行：xlsx 与 TXT 同一套严格表头校验，全程在内存里。
 
     接受两套**完整**表头之一：TDC 官方导出（第 0 列「实例号」），或 iBOM「数模设计审核流程报表」
-    （第 0 列「序号」，其余 46 列逐字相同）。只有 TDC 表头恰好在第 0 列不符时才按 iBOM 表头整行
-    逐字再比一次；两套都不符照旧报表头不符。iBOM 行带来源标记，计数按人次重算（rules.C5）。
+    （第 0 列「序号」，其余 46 列逐字相同）。按第 0 列决定候选模板后仍整行逐字、逐序严格校验；
+    两套都不符照旧报表头不符。iBOM 行带来源标记，计数按人次重算（rules.C5）。
     """
     text = _is_text(name)
     try:
-        try:
-            return read_official_tdc_rows_from_bytes(
-                data, _REPORT_TYPE, max_rows=MAX_ROWS, text=text, strict=True
-            )
-        except OfficialWorkbookContractError as exc:
-            if exc.col_index != 0:
-                raise
-            try:
-                return _tag_ibom(read_official_tdc_rows_from_bytes(
-                    data, _REPORT_TYPE, max_rows=MAX_ROWS, text=text, strict=True, variant=VARIANT_IBOM
-                ))
-            except OfficialWorkbookContractError:
-                raise exc from None
+        matrix, truncated = read_official_tdc_matrix_from_bytes(data, max_rows=MAX_ROWS, text=text)
+        if truncated:
+            raise OfficialWorkbookTruncated("official export truncated at the row limit")
+        variant = _header_variant(matrix[0]) if matrix else VARIANT_TDC
+        rows = official_rows_from_matrix(matrix, _REPORT_TYPE, strict=True, variant=variant)
+        if variant == VARIANT_IBOM:
+            for row in rows:
+                row[V.SOURCE_KEY] = V.SOURCE_IBOM
+        return rows
     except OfficialWorkbookError as exc:
         error = _translate(exc, text=text)
         if error.code in ("E_ENCRYPTED_WORKBOOK", "E_WORKBOOK_INVALID", "E_TEXT_INVALID"):
@@ -386,7 +383,10 @@ def source_from_excel(path: Path, data_date: date) -> S.SourceData:
             canonical = excel_proxy.to_canonical(
                 matrix, ibom_headers, numeric_text_columns=excel_proxy.IBOM_NUMERIC_TEXT_COLUMNS
             )
-            rows = _tag_ibom(official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True, variant=VARIANT_IBOM))
+            rows = tuple(
+                {**row, V.SOURCE_KEY: V.SOURCE_IBOM}
+                for row in official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True, variant=VARIANT_IBOM)
+            )
         else:
             canonical = excel_proxy.to_canonical(matrix, expected)
             rows = official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True)
@@ -519,10 +519,11 @@ def import_meta(
         note += _GBK_NOTE
     if source_format == FORMAT_EXCEL_PROXY:
         note += "；文件受终端加密，内容由本机 Excel 只读代读"
-    is_ibom = any(record.get(V.SOURCE_KEY) == V.SOURCE_IBOM for record in source.records)
+    is_ibom = any(row.get(V.SOURCE_KEY) == V.SOURCE_IBOM for row in source.records)
     if is_ibom:
-        note += "；来源是 iBOM「数模设计审核流程报表」，应签/已签/未签与签署率按角色列人次重算"
+        note += "；来源是 iBOM「数模设计审核流程报表」，应签/已签/未签与签署率按角色列及加签人次计算"
     meta = {
+        "sourceVariant": V.SOURCE_IBOM if is_ibom else V.SOURCE_TDC,
         "mode": "manual",
         "sourceName": name or Path(path).name,
         "sha256": digest or file_sha256(path),
@@ -547,7 +548,6 @@ def import_meta(
     }
     if source_format:
         meta["sourceFormat"] = source_format
-    meta["sourceVariant"] = V.SOURCE_IBOM if is_ibom else V.SOURCE_TDC
     return meta
 
 
@@ -665,16 +665,7 @@ def _header_ok(path: Path) -> tuple[bool, str]:
         )
         if not matrix:
             return False, "E_EMPTY_WORKBOOK"
-        try:
-            check_official_header(matrix[0], _REPORT_TYPE, strict=True)
-        except OfficialWorkbookContractError as exc:
-            # 与 _rows_from_bytes 同一规则：仅第 0 列不符时按 iBOM 报表表头整行逐字再比一次。
-            if exc.col_index != 0:
-                raise
-            try:
-                check_official_header(matrix[0], _REPORT_TYPE, strict=True, variant=VARIANT_IBOM)
-            except OfficialWorkbookContractError:
-                raise exc from None
+        check_official_header(matrix[0], _REPORT_TYPE, strict=True, variant=_header_variant(matrix[0]))
     except ManualImportError as exc:
         return False, exc.code
     except OfficialWorkbookError as exc:

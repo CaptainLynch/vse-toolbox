@@ -27,6 +27,9 @@ from . import rules as V
 from . import settings as SET
 
 FORM_KEY = "tdc_data_model"
+SCHEDULED_PROJECT_ID = "sign-daily"
+SCHEDULED_JOB_ID = "daily_report"
+SCOPE_PROOF_VERSION = 1
 ARCHIVE_JOB_KEY = "tdc_data_model"
 TASK_SOURCE = "sign-daily"
 TASK_TYPE = "sign_daily_refresh"
@@ -328,12 +331,17 @@ def _long_cycle(ctx: _Context, today: Sequence[V.Flow], base: Sequence[V.Flow]) 
     by_project: dict[str, list[str]] = {}
     for flow in [*today, *base]:
         by_project.setdefault(flow.project, []).extend(flow.parts.values())
-    # (项目, 记忆键) -> 今天范围内含该零件的单
+    # (项目, 记忆键) -> 今天 / 基线范围内含该零件的单
     today_flows: dict[tuple[str, str], set[str]] = {}
     for flow in today:
         for name in flow.parts.values():
             if name:
                 today_flows.setdefault((flow.project, V.conclusion_key(name)), set()).add(flow.serial)
+    base_flows_map: dict[tuple[str, str], set[str]] = {}
+    for flow in base:
+        for name in flow.parts.values():
+            if name:
+                base_flows_map.setdefault((flow.project, V.conclusion_key(name)), set()).add(flow.serial)
     counted: dict[str, set[str]] = {}
     review: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
@@ -342,11 +350,24 @@ def _long_cycle(ctx: _Context, today: Sequence[V.Flow], base: Sequence[V.Flow]) 
         conclusions = ctx.conclusions.get(project, {})
         decisions = V.long_cycle_decisions(names, ctx.rules, conclusions, ctx.vocab)
         counted[project] = decisions["counted"]
-        for target, items in ((review, decisions["review"]), (excluded, decisions["excluded"])):
-            for item in items:
-                serials = today_flows.get((project, item["normalized"]))
-                if serials:
-                    target.append({**item, "project": project, "flows": len(serials)})
+        for item in decisions["review"]:
+            serials = today_flows.get((project, item["normalized"]))
+            base_serials = base_flows_map.get((project, item["normalized"]))
+            if serials:
+                entry = {**item, "project": project, "flows": len(serials)}
+                if base_serials:
+                    entry["baselineFlows"] = len(base_serials)
+                review.append(entry)
+            elif base_serials:
+                # 仅出现在参与对比的基线中的未复核候选件同样必须阻断，避免未经复核的基线影响差量。
+                review.append({
+                    **item, "project": project, "flows": 0,
+                    "baselineFlows": len(base_serials), "inBaselineOnly": True,
+                })
+        for item in decisions["excluded"]:
+            serials = today_flows.get((project, item["normalized"]))
+            if serials:
+                excluded.append({**item, "project": project, "flows": len(serials)})
         for key, result in decisions["classified"].items():
             serials = today_flows.get((project, key))
             if serials and result.result == V.RESULT_MISS and key not in conclusions:
@@ -477,7 +498,12 @@ def compose(
     watchlist 不为 None 时只统计流水单号在关注清单里的单（§9「只统计关注清单」）；
     清单里在数据中找不到的单号列在预览顶部，不计入统计。
     """
-    parsed = V.build_flows(source.records)
+    selected_projects = [p for p in scope.projects if p]
+    target = selected_projects[0] if len(selected_projects) == 1 else None
+    records = source.records
+    if target is not None:
+        records = [row for row in records if V.cell_text(row.get("项目/车型")) == target]
+    parsed = V.build_flows(records)
     watch_missing: list[str] = []
     candidates = parsed.flows
     if watchlist is not None:
@@ -486,7 +512,7 @@ def compose(
         watch_missing = [serial for serial in watchlist if serial not in present]
         candidates = [flow for flow in parsed.flows if flow.serial in wanted]
     projects_all = sorted({f.project for f in parsed.flows if f.project})
-    projects = [p for p in scope.projects if p] or projects_all
+    projects = selected_projects or projects_all
     ctx = _Context(store, projects, effective)
     flows = ctx.in_scope(candidates, Scope(projects, scope.departments))
     if not flows:
@@ -531,7 +557,10 @@ def compose(
         mode = V.baseline_mode(source.data_date, base_date, max_gap_days)
     base_flows: list[V.Flow] = []
     if mode["show"] and base_date is not None:
-        base_parsed = V.build_flows(store.snapshot_rows(projects, base_date))
+        base_rows = store.snapshot_rows(projects, base_date)
+        if target is not None:
+            base_rows = [row for row in base_rows if V.cell_text(row.get("项目/车型")) == target]
+        base_parsed = V.build_flows(base_rows)
         base_flows = ctx.in_scope(base_parsed.flows, Scope(projects, scope.departments))
 
     long_cycle = _long_cycle(ctx, flows, base_flows)
@@ -550,8 +579,34 @@ def compose(
         row["partLabel"] = V.part_label(row)
         row["todoText"] = V.todo_text(row)
 
+    ibom_conflicts = sorted({
+        flow.serial for flow in [*flows, *base_flows]
+        if flow.source == V.SOURCE_IBOM and flow.signers_conflict
+    })
+    gate = status_gate(flows, enabled=status_gate_enabled)
+    if mode["show"] and base_flows:
+        base_gate = status_gate(base_flows, enabled=status_gate_enabled)
+        if base_gate["codes"]:
+            merged_counts = {item["code"]: item["flows"] for item in gate["codes"]}
+            for item in base_gate["codes"]:
+                merged_counts[item["code"]] = merged_counts.get(item["code"], 0) + item["flows"]
+            merged_codes = [
+                {"code": code, "flows": count}
+                for code, count in sorted(merged_counts.items(), key=lambda pair: (-pair[1], pair[0]))
+            ]
+            listed = "、".join(f"{item['code']}：{item['flows']} 份" for item in merged_codes)
+            gate = {
+                "enabled": bool(status_gate_enabled),
+                "blocked": bool(status_gate_enabled and merged_codes),
+                "codes": merged_codes,
+                "text": (
+                    f"状态列是数字码（{listed}，含基线），已禁止发送：请先确认码值含义或改用归档快照；"
+                    "临时放行需管理员把 statusGateEnabled 置为 false"
+                ),
+            }
+
     label = project_label([p for p in scope.projects if p in counted], flows)
-    notices = _notices(flows, ctx, charts, long_cycle, parsed.anomalies)
+    notices = _notices(flows, ctx, charts, long_cycle, parsed.anomalies, ibom_conflicts=ibom_conflicts)
     if selected_without_data:
         notices.insert(1 if notices and notices[0]["kind"] == "longCycleReview" else 0, {
             "kind": "selectedWithoutData", "blocking": False, "projects": selected_without_data,
@@ -599,13 +654,14 @@ def compose(
         "flows": table,
         "longCycle": {"review": long_cycle["review"], "excluded": long_cycle["excluded"],
                       "misses": long_cycle["misses"]},
-        "exportBlocked": bool(long_cycle["review"]),
+        "exportBlocked": bool(long_cycle["review"] or ibom_conflicts),
+        "signerConflicts": ibom_conflicts,
         "notices": notices,
         "anomalies": parsed.anomalies,
         "watchlist": None if watchlist is None else {"count": len(watchlist), "missing": watch_missing,
                                                      "counted": len(flows)},
         "selectedWithoutData": selected_without_data,
-        "statusGate": status_gate(flows, enabled=status_gate_enabled),
+        "statusGate": gate,
         "coverage": source.coverage.get("kind", W.SCOPE_ALL),
         # 数模 TDC + iBOM 双源：本次参与统计的单按来源计数（iBOM 单签署人数按人次重算）。
         "sourceCounts": {
@@ -614,17 +670,25 @@ def compose(
         },
         "seedVersion": seed_version(),
         "snapshotSaved": bool(save_snapshot and not stale),
+        **({"scopeProof": {"version": SCOPE_PROOF_VERSION, "project": target, "preGrouped": True}}
+           if target is not None else {}),
     }
 
 
 def _notices(flows: Sequence[V.Flow], ctx: _Context, charts: Mapping[str, Any],
-             long_cycle: Mapping[str, Any], anomalies: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """预览顶部提示，按 §8 顺序：长周期待确认（阻塞导出）、待补录、同名与历史科室、数据异常。"""
+             long_cycle: Mapping[str, Any], anomalies: Sequence[Mapping[str, Any]],
+             *, ibom_conflicts: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """预览顶部提示，按 §8 顺序：长周期待确认（阻塞导出）、iBOM 多行签署冲突、待补录、同名与历史科室、数据异常。"""
     notices: list[dict[str, Any]] = []
     if long_cycle["review"]:
         notices.append({
             "kind": "longCycleReview", "blocking": True,
             "text": f"{len(long_cycle['review'])} 项长周期初筛待确认",
+        })
+    if ibom_conflicts:
+        notices.append({
+            "kind": "ibomSignerConflict", "blocking": True, "serials": list(ibom_conflicts),
+            "text": f"{len(ibom_conflicts)} 份 iBOM 单同单多行签署状态冲突，已禁止导出",
         })
     if charts["needsEntry"]:
         notices.append({
