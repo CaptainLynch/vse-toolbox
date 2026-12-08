@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from core.db_manager import DatabaseManager
 from core.redaction import redact_sensitive_text
+
+if TYPE_CHECKING:
+    from core.db_manager import DatabaseManager
 
 ALLOWED_AUDIT_FIELDS = frozenset({"owner", "plannedDate", "actualDate", "status", "progress", "note"})
 
@@ -60,17 +62,24 @@ def _extract_allowed_fields(raw_json: Any) -> list[str]:
     return sorted(set(keys))
 
 
+def sync_freshness(last_success_at: object, now: datetime, stale_after: timedelta = timedelta(hours=24)) -> str:
+    last_success = _parse_time(last_success_at)
+    if last_success is None:
+        return "unknown"
+    return "stale" if now - last_success > stale_after else "fresh"
+
+
 class ProjectStatusAnalyticsService:
     def __init__(self, db: DatabaseManager, *, stale_hours: int = 24) -> None:
         self.db = db
         self.stale_hours = stale_hours
         self.stale_after = timedelta(hours=stale_hours)
 
-    def overview(self, now: datetime | None = None) -> dict[str, Any]:
+    def overview(self, now: datetime | None = None, *, phase_id: str = "VPI-T2") -> dict[str, Any]:
         current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        phase, _, deliverables = self.db.get_project_status("VPI-T2")
+        phase, _, deliverables = self.db.get_project_status(phase_id)
         if phase is None:
-            raise KeyError("VPI-T2")
+            raise KeyError(phase_id)
         items = []
         for row in deliverables:
             deliverable_id = str(row["id"])
@@ -78,10 +87,7 @@ class ProjectStatusAnalyticsService:
             assert policy is not None
             binding = policy["binding"]
             runs = self.db.list_sync_runs(deliverable_id, 30)
-            last_success = _parse_time(binding.get("last_success_at"))
-            freshness = "unknown" if last_success is None else (
-                "stale" if current - last_success > self.stale_after else "fresh"
-            )
+            freshness = sync_freshness(binding.get("last_success_at"), current, self.stale_after)
             state_counts: dict[str, int] = {}
             for run in runs:
                 state = str(run["run_state"])
@@ -161,7 +167,7 @@ class ProjectStatusAnalyticsService:
                 "riskSummary": risk_summary,
                 "syncRestriction": sync_restriction,
             })
-        return {"phaseId": "VPI-T2", "staleAfterHours": self.stale_hours, "deliverables": items}
+        return {"phaseId": phase_id, "staleAfterHours": self.stale_hours, "deliverables": items}
 
     def runs(self, deliverable_id: str | None = None, limit: int = 100) -> dict[str, Any]:
         rows = self.db.list_sync_runs(deliverable_id, limit)

@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from services import data_model_watchlist as W
 from services.tdc_official_rows import (
@@ -43,7 +43,9 @@ from services.tdc_official_rows import (
     official_contract_headers,
     official_rows_from_matrix,
     read_official_tdc_matrix_from_bytes,
-    read_official_tdc_rows_from_bytes,
+    VARIANT_IBOM,
+    VARIANT_TDC,
+    variant_file_headers,
 )
 from services.tdc_text_rows import ENCODING_GBK, text_encoding_label
 from services.xlsx_preview import (
@@ -261,13 +263,29 @@ def _read_bounded(path: Path) -> bytes:
     return data
 
 
+def _header_variant(header: Sequence[object]) -> str:
+    # 只有第 0 列决定候选模板，完整表头仍须通过逐字、逐序校验。
+    return VARIANT_IBOM if header and header[0] == "序号" else VARIANT_TDC
+
+
 def _rows_from_bytes(data: bytes, name: str | os.PathLike[str]) -> tuple[dict[str, object], ...]:
-    """字节 → 契约行：xlsx 与 TXT 同一套严格表头校验，全程在内存里。"""
+    """字节 → 契约行：xlsx 与 TXT 同一套严格表头校验，全程在内存里。
+
+    接受两套**完整**表头之一：TDC 官方导出（第 0 列「实例号」），或 iBOM「数模设计审核流程报表」
+    （第 0 列「序号」，其余 46 列逐字相同）。按第 0 列决定候选模板后仍整行逐字、逐序严格校验；
+    两套都不符照旧报表头不符。iBOM 行带来源标记，计数按人次重算（rules.C5）。
+    """
     text = _is_text(name)
     try:
-        return read_official_tdc_rows_from_bytes(
-            data, _REPORT_TYPE, max_rows=MAX_ROWS, text=text, strict=True
-        )
+        matrix, truncated = read_official_tdc_matrix_from_bytes(data, max_rows=MAX_ROWS, text=text)
+        if truncated:
+            raise OfficialWorkbookTruncated("official export truncated at the row limit")
+        variant = _header_variant(matrix[0]) if matrix else VARIANT_TDC
+        rows = official_rows_from_matrix(matrix, _REPORT_TYPE, strict=True, variant=variant)
+        if variant == VARIANT_IBOM:
+            for row in rows:
+                row[V.SOURCE_KEY] = V.SOURCE_IBOM
+        return rows
     except OfficialWorkbookError as exc:
         error = _translate(exc, text=text)
         if error.code in ("E_ENCRYPTED_WORKBOOK", "E_WORKBOOK_INVALID", "E_TEXT_INVALID"):
@@ -290,7 +308,7 @@ def _source(rows, data_date: date) -> S.SourceData:
         raise ManualImportError(
             "E_REQUIRED_COLUMNS", "缺少日报必需的列：" + "、".join(missing[:6])
         )
-    keep = set(V.REQUIRED_COLUMNS)
+    keep = set(V.REQUIRED_COLUMNS) | {V.SOURCE_KEY}
     records = [{key: value for key, value in row.items() if key in keep} for row in rows]
     return S.SourceData(
         records=records,
@@ -343,6 +361,7 @@ def source_from_excel(path: Path, data_date: date) -> S.SourceData:
     from . import excel_proxy
 
     expected = official_contract_headers(_REPORT_TYPE)
+    ibom_headers = variant_file_headers(_REPORT_TYPE, VARIANT_IBOM)
 
     def proxy_failed(reason: str, col_index: int | None = None) -> ManualImportError:
         diagnostic: dict[str, Any] = {"reason": reason}
@@ -357,9 +376,20 @@ def source_from_excel(path: Path, data_date: date) -> S.SourceData:
     except reader.ExcelReadError as exc:
         reason = exc.reason if exc.reason in reader.READ_REASONS else reader.REASON_PROTOCOL
         raise proxy_failed(reason) from None
+    # 第 0 列表头是「序号」才按 iBOM 报表读（整行表头仍逐字校验）；否则按 TDC 官方导出读。
+    is_ibom = bool(matrix) and bool(matrix[0]) and matrix[0][0] == ibom_headers[0]
     try:
-        canonical = excel_proxy.to_canonical(matrix, expected)
-        rows = official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True)
+        if is_ibom:
+            canonical = excel_proxy.to_canonical(
+                matrix, ibom_headers, numeric_text_columns=excel_proxy.IBOM_NUMERIC_TEXT_COLUMNS
+            )
+            rows = tuple(
+                {**row, V.SOURCE_KEY: V.SOURCE_IBOM}
+                for row in official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True, variant=VARIANT_IBOM)
+            )
+        else:
+            canonical = excel_proxy.to_canonical(matrix, expected)
+            rows = official_rows_from_matrix(canonical, _REPORT_TYPE, strict=True)
     except excel_proxy.CanonicalError as exc:
         raise proxy_failed(exc.reason, exc.col_index) from None
     except OfficialWorkbookError as exc:
@@ -489,7 +519,11 @@ def import_meta(
         note += _GBK_NOTE
     if source_format == FORMAT_EXCEL_PROXY:
         note += "；文件受终端加密，内容由本机 Excel 只读代读"
+    is_ibom = any(row.get(V.SOURCE_KEY) == V.SOURCE_IBOM for row in source.records)
+    if is_ibom:
+        note += "；来源是 iBOM「数模设计审核流程报表」，应签/已签/未签与签署率按角色列及加签人次计算"
     meta = {
+        "sourceVariant": V.SOURCE_IBOM if is_ibom else V.SOURCE_TDC,
         "mode": "manual",
         "sourceName": name or Path(path).name,
         "sha256": digest or file_sha256(path),
@@ -576,13 +610,14 @@ def resolve_scan_dir(raw: str | None, *, default_dir: Path) -> Path:
         resolved = target.resolve()
     except (OSError, ValueError) as exc:
         raise ManualImportError("E_DIR_INVALID", f"目录不可用：{type(exc).__name__}") from None
-    if not resolved.is_dir():
-        raise ManualImportError("E_DIR_MISSING", "目录不存在或不是文件夹")
+    # 先判允许范围、再判是否存在：对允许范围之外的路径不回答「存在 / 不存在」，避免成为探测本机目录的口子。
     if not any(resolved == root or root in resolved.parents for root in roots):
         raise ManualImportError(
             "E_DIR_NOT_ALLOWED",
             "只允许扫描程序数据目录下的专用文件夹（或部署方授权过的目录）",
         )
+    if not resolved.is_dir():
+        raise ManualImportError("E_DIR_MISSING", "目录不存在或不是文件夹")
     return resolved
 
 
@@ -630,7 +665,7 @@ def _header_ok(path: Path) -> tuple[bool, str]:
         )
         if not matrix:
             return False, "E_EMPTY_WORKBOOK"
-        check_official_header(matrix[0], _REPORT_TYPE, strict=True)
+        check_official_header(matrix[0], _REPORT_TYPE, strict=True, variant=_header_variant(matrix[0]))
     except ManualImportError as exc:
         return False, exc.code
     except OfficialWorkbookError as exc:

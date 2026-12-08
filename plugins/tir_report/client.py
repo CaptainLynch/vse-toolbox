@@ -33,6 +33,7 @@ REMEDIES = {
     "session_not_found": "打开 TIR数据简表 报表失败（找不到报表会话），请确认账号有该报表权限",
     "parameters_rejected": "报表不接受这组查询参数，请检查项目/部门/日期",
     "export_failed": "帆软没有返回 Excel 文件，导出失败；请稍后重试，仍失败请运行 tools/tir_probe.py 取证",
+    "header_mismatch": "帆软导出的 Excel 表头与 TIR数据简表 50 列契约不一致，已阻断归档与游标推进；请运行 tools/tir_probe.py 取证",
     "network_error": "连接帆软报表平台失败，请确认处于公司内网后重试",
     "cancelled": "任务已取消",
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,40 @@ def _clean_version_field(val: Any, limit: int = 100) -> str | None:
     return cleaned
 
 
-def get_app_version_info() -> dict[str, Any]:
+def _local_version_root(raw: str) -> Path | None:
+    path = Path(raw)
+    if not path.is_absolute() or ".." in path.parts or str(path).startswith(("//", "\\\\")):
+        return None
+    if os.name == "nt":
+        import ctypes
+
+        if ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(path.anchor)) not in (2, 3, 6):
+            return None
+    try:
+        for directory in (*reversed(path.parents), path):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return None
+    except (OSError, ValueError):
+        return None
+    return path
+
+
+def _version_file_available(path: Path, probe_writable_root: bool) -> bool:
+    if probe_writable_root:
+        return path.is_file()
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        and info.st_size <= 64 * 1024
+    )
+
+
+def get_app_version_info(*, probe_writable_root: bool = True) -> dict[str, Any]:
     """获取当前运行环境的真实版本与构建元数据。
 
     优先级：
@@ -45,7 +79,6 @@ def get_app_version_info() -> dict[str, Any]:
         channel = "standalone-exe"
 
     # 1. 检查应用根目录、可执行文件同级目录或 PyInstaller 解压目录下的 version.json 或 VERSION 文件
-    root = app_root()
     search_dirs: list[Path] = []
     if is_frozen:
         meipass = getattr(sys, "_MEIPASS", None)
@@ -62,12 +95,18 @@ def get_app_version_info() -> dict[str, Any]:
                 search_dirs.append(exe_dir)
         except Exception:
             pass
-    if root not in search_dirs:
-        search_dirs.append(root)
+    if probe_writable_root:
+        search_dirs.append(app_root())
+    else:
+        explicit = _local_version_root(os.environ["VSE_DATA_ROOT"]) if os.environ.get("VSE_DATA_ROOT") else None
+        if explicit:
+            search_dirs.append(explicit)
+        if not is_frozen:
+            search_dirs.append(Path(__file__).resolve().parents[1])
 
-    for d in search_dirs:
+    for d in dict.fromkeys(search_dirs):
         vjson = d / "version.json"
-        if vjson.is_file():
+        if _version_file_available(vjson, probe_writable_root):
             try:
                 data = json.loads(vjson.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
@@ -83,7 +122,7 @@ def get_app_version_info() -> dict[str, Any]:
                 pass
 
         vtxt = d / "VERSION"
-        if vtxt.is_file():
+        if _version_file_available(vtxt, probe_writable_root):
             try:
                 text = vtxt.read_text(encoding="utf-8-sig").strip()
                 if text:

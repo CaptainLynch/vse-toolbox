@@ -210,6 +210,13 @@ def _is_in_flight(report: str, row: Mapping[str, Any]) -> bool:
     return True
 
 
+def row_stagnation(form_key: str, row: Mapping[str, Any], today: date) -> int | None:
+    layout = _FORM_STATISTICS_LAYOUTS[form_key]
+    if not _is_in_flight(_report_type(form_key), row):
+        return None
+    return _row_stagnation(layout, row, today)[0]
+
+
 def _mean(values: list[int]) -> float:
     return sum(values) / len(values) if values else 0.0
 
