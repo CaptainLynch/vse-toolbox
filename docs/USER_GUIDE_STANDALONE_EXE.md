@@ -5,15 +5,14 @@
 > 权威来源：当前 WebUI/Worker EXE 构建和生产验收
 > 默认读取：按独立 EXE 使用任务读取
 
-> 适用对象：`VSE-WebUI.exe` + `VSE-ExcelWorker.exe`（零依赖独立可执行程序）。
-> 无需安装 Python、pip 或任何第三方库，解压即用。本文全部截图取自实际运行的程序界面。
+> 适用对象：`VSE-WebUI/` onedir 独立文件夹包（`VSE-WebUI.exe` + `_internal/` + `plugins/`，单 exe 含 `--excel-worker` 与 `--agent-cli` 哨兵）。
+> 无需安装 Python、pip 或任何第三方库，解压即用。本文部分截图取自早期基准版本，最新导航与插件入口以当前实际界面为准。
 
 ---
 
 ## 1. 这是什么
 
-VSE Toolbox 是一套**汽车行业项目管理自动化工具箱**，覆盖项目状态总览、Aras（PLM）报表抓取、
-TDC 报表导出、交付物目录、Excel 文件批处理与定时自动下载归档。
+VSE Toolbox 是一套**汽车行业项目管理自动化工具箱**，覆盖 v2 日常工作台、项目状态总览、Aras（EWO/PAA/NCR）报表抓取、TDC 与 iBOM 数模双源导出、3D 单签署日报（`sign-daily 0.8.0`）、帆软 TIR 数据简表（`tir-report 0.1.1`）、Excel 文件批处理与定时自动下载归档。
 
 “无依赖 EXE”指使用 PyInstaller 打包的独立可执行文件：内部已内嵌 Python 3.12 运行时与全部
 依赖库，目标电脑**不需要配置任何开发环境**，普通用户权限即可运行。
@@ -28,12 +27,14 @@ TDC 报表导出、交付物目录、Excel 文件批处理与定时自动下载�
 
 ## 3. 交付物清单
 
-最新构建位于 `dist/VSE-WebUI-production-20260917/`（2026-09-17 生产测试包，配套 ZIP 传输包为 `dist/VSE-WebUI-production-20260917.zip`）：
+由 `tools/build_excel_bundle.ps1` 构建的 onedir 文件夹包（传输包 `VSE-WebUI.zip`）包含以下内容：
 
-| 文件 | 作用 | 是否必需 |
+| 文件 / 目录 | 作用 | 是否必需 |
 |---|---|---|
-| `VSE-WebUI.exe` | Web 工作台主进程（仪表盘、Aras、TDC、定时任务、设置），同时承担 Excel 自动化 | 必需 |
-| `SHA256SUMS.txt` | 文件校验值清单 | 建议保留 |
+| `VSE-WebUI.exe` | Web 工作台主进程（同时通过 `--excel-worker` 承担 Excel 自动化、通过 `--agent-cli` 提供无头只读入口） | 必需 |
+| `_internal/` | 内嵌 Python 3.12 运行时与第三方依赖（勿手动改动） | 必需 |
+| `plugins/` | 随包 11 个功能插件目录（工作台、项目概览、签署日报、自动归档、交付物表单、Excel、系统查询、TIR 简表、调度控制、设置、自检） | 必需 |
+| `SHA256SUMS.txt` | 文件夹内全量文件校验值清单 | 建议保留 |
 
 **部署要求**：把整个文件夹复制到任意可写目录（例如 `D:\VSE-Toolbox\`）即可，不需要安装步骤。
 
@@ -100,7 +101,7 @@ VSE-WebUI.exe
 
 首页顶栏包含以下关键控件：
 - **版本标识（Version Chip）**：真实展示当前程序版本（如源码运行显示 `开发工作区`，冻结包显示 `独立运行包` 或发布版本号）；点击可展开维护与运行环境详情弹窗，方便技术支持排查。
-- **工作区导航**：切换 **概览 / Aras / 交付物 / Excel / 自动下载与留存 / 设置** 六个工作区。
+- **工作区导航（v2 插件工作台 `workbench 0.2.0`）**：日常入口收纳为 **今天 / 项目 / 报告 / 工具**（涵盖项目概览、3D 单签署日报、TIR 数据简表、自动归档与设置等）；低频技术页面（交付物表单、Excel 批处理、系统查询、调度控制、专家自检）可在顶栏或设置中开启**专家模式**展开。
 - **企业会话状态栏**：全局实时分别展示 **Aras** 与 **TDC** 的会话连接状态（绿色为有效，黄色为已过期，灰色为未认证），并提供 **登录 / 切换** 按钮，点击可在任意页面打开原位登录弹窗。
 - **任务中心（📋 任务）**：右上角任务按钮打开统一任务抽屉，详见 6.10。
 - **主题切换**：右上角按钮可在深色、浅色主题间切换。
@@ -370,16 +371,16 @@ EWO / PAA / NCR 审批进度的明细页「部门状态」看板拆为两个分�
 
 ### 6.8 Worker 的启动与停止
 
-- **界面方式（推荐）**：Excel 页点 **启动**，主进程自动调起同目录的 `VSE-ExcelWorker.exe`；
+- **界面方式（推荐）**：Excel 页点 **启动**，主进程自动以 `--excel-worker` 哨兵调起第二个 `VSE-WebUI.exe` 独立子进程；
   点 **停止** 优雅停机（处理完当前文件后退出，不残留 `EXCEL.EXE` 进程）。
 - **命令行方式**（适合批处理 / 计划任务）：
 
 ```cmd
 :: 单次模式：处理完一个任务即退出
-VSE-ExcelWorker.exe run-once --db data\vse_toolbox.db --root business=D:\ApprovedExcel
+VSE-WebUI.exe --excel-worker run-once --db data\vse_toolbox.db --root business=D:\ApprovedExcel
 
 :: 常驻轮询模式：每 5 秒检查一次任务队列
-VSE-ExcelWorker.exe run --db data\vse_toolbox.db --root business=D:\ApprovedExcel --poll-interval-seconds 5
+VSE-WebUI.exe --excel-worker run --db data\vse_toolbox.db --root business=D:\ApprovedExcel --poll-interval-seconds 5
 ```
 
 - `--root 编号=目录` 定义**白名单根目录**，任务只允许读写白名单内的文件（防路径穿越）。
@@ -387,22 +388,14 @@ VSE-ExcelWorker.exe run --db data\vse_toolbox.db --root business=D:\ApprovedExce
 - 若 Worker 被强杀（如 `taskkill /F`），其持有的任务租约到期后会被标记为 `stale`，
   重新启动 Worker 后按重试策略自动恢复执行。
 
-## 7. 终端 CLI 模式（可选）
+## 7. 命令行哨兵模式（可选）
 
-同目录如放置了 `VSE-Toolbox.exe`，可在 CMD 中运行纯终端交互菜单（无需浏览器）：
+> 历史交互式终端菜单 `VSE-Toolbox.exe`（`main.py`）已随 W15-01 下线；日常操作请统一使用 Web 工作台。
 
-![CLI 菜单（示意）](images/exe-guide/07-cli-console.png)
+`VSE-WebUI.exe` 保留两类受控命令行哨兵入口：
 
-| 编号 | 模块 | 说明 |
-|---|---|---|
-| 1 | Deliverables | 更新交付物状态 |
-| 4 | Aras Cockpit | EWO / PAA / NCR 查询与 CSV 导出 |
-| 5 | Overview | 输出项目概览摘要（完整界面请用 Web 模式） |
-| 6 | Excel Toolbox | 多工作簿追加、叠加与差异比对 |
-| 7 | TDC Reports | 数模设计审核 / SOR / 造型 A 面冻结发布单报表 |
-| 0 | Exit | 退出 |
-
-输入编号回车即可进入对应功能；菜单、密码输入等均遵循终端内提示。
+- **Excel Worker 哨兵**：`VSE-WebUI.exe --excel-worker --help`（单次或常驻轮询执行白名单目录内的 Excel COM 任务）；
+- **Agent CLI 哨兵**：`VSE-WebUI.exe --agent-cli --help`（面向只读项目概览、交付物快照与离线签署日报的无头 JSON 契约入口）。
 
 ## 8. 停止与卸载
 
@@ -447,12 +440,13 @@ Excel 任务的文件必须在 `--root 编号=目录`（或界面中配置的工
    - Excel 任务面板在处理记录为空时，提供友好的操作引导说明；若列表网络拉取失败，可通过顶部【刷新】按钮重新读取；
    - 定时归档在网络读取下载记录失败时，会明确提示“后台已产生的归档文件不受影响”，区分界面展示失败与后台归档执行状态。
 
-> **发布与版本注意**：本说明对应的各项易用性优化（真实版本显示、顶栏会话徽章、原位登录现场保护、结构化错误卡片、设置分层及查询状态反馈）已包含在最新的 `dist/VSE-WebUI-production-20260917` 单文件运行包中。真实企业内网环境交互与 Office COM 批处理仍需在测试机上实测验收。
+> **发布与版本说明**：当前主线已演进为插件化 onedir 文件夹包（`VSE-WebUI.zip`，内置 11 个插件，含签署日报 `0.8.0`、自动归档 `0.2.0` iBOM 双源开关与 TIR 数据简表 `0.1.1`）。增量更新单个插件可使用已签名 `.vsepkg`（见 `PRODUCTION_OPERATION_GUIDE.md` 第 7 节），iBOM 双源切换说明见同手册第 8 节。
 
 ---
 
-更多背景与验收细节参见：
+更多背景与专项手册参见：
 [生产环境操作与测试指南](PRODUCTION_OPERATION_GUIDE.md) ·
-[第二阶段 WebUI 人工验收清单](WEBUI_PHASE2_MANUAL_CHECKLIST_20260916.md) ·
+[签署日报每日进展与配色使用说明](manual/签署日报_每日进展与配色使用说明.md) ·
+[签署日报本地表单生成流程](manual/签署日报_本地表单生成流程.md) ·
 [Excel 任务 Worker 说明](EXCEL_TASK_WORKER.md) ·
 [Excel 生产验收记录](EXCEL_PRODUCTION_ACCEPTANCE.md)

@@ -57,7 +57,13 @@ Tracked documentation, grouped by status:
 | `docs/superpowers/specs/` (dated) | Active convention: per-feature design spec; task-scoped after implementation |
 | `docs/superpowers/plans/` (dated) | Consumed execution plans; historical/task-scoped after completion, not default Agent input |
 | `docs/API_ENDPOINTS.md` | Generated Web API endpoint inventory (run `tools/generate_api_endpoints.py` to refresh; route behavior remains in code/tests) |
-| `docs/*.md` (SCHEDULED_*, EXCEL_*, PRODUCTION_*, USER_GUIDE_*, PROD_DATA_MODEL_*) | Active architecture docs and runbooks |
+| `docs/*.md` (SCHEDULED_*, EXCEL_*, PRODUCTION_*, USER_GUIDE_*, PROD_DATA_MODEL_*) | Active architecture docs and runbooks (`PRODUCTION_OPERATION_GUIDE.md` §7 covers `.vsepkg`/onedir upgrades, §8 covers TDC+iBOM dual-source) |
+| `docs/manual/*.md` | Active user manuals & verification checklists (`签署日报_每日进展与配色使用说明.md`, `签署日报_本地表单生成流程.md`, `新用户验收脚本.md`, `真机核对清单.md`, `验收记录表.md`) |
+| `docs/IMPACT_20261118_IBOM_SWITCH.md`, `docs/PLAN_20261119_IBOM_DMM_DUAL_SOURCE.md`, `docs/IBOM_PHASE0A_EVIDENCE_CHECKLIST_20261119.md` | Active iBOM migration assessment, dual-source architecture plan, and Phase 0A evidence record |
+| `docs/AIPRO_ZERO_TO_ONE_DEPLOY_GUIDE.md`, `docs/AIPRO_PROD_ACCEPTANCE_GUIDE.md`, `docs/P0_ARCHITECTURE_CONTRACT_20261207.md`, `docs/P0_QUALITY_GATES_20261207.md`, `docs/P0_DEPLOY_AND_ACCEPTANCE_GUIDE.md`, `docs/PHASE0_SPIKE_ACCEPTANCE_20261207.md` | Maintain-only IDC AI Pro (`r8.1` / `P0′`) contracts, deployment guides, and Phase 0 acceptance records (frozen 2026-12-08; VSE-WebUI remains primary UI) |
+| `docs/SIGN_DAILY_V2_AUDIT_20261003.md`, `docs/TIR_REPORT_PLUGIN_DESIGN_20261009.md`, `docs/PLUGIN_REFACTOR_PLAN_20261001.md` | Active plugin architecture/audit references (`sign-daily`, `tir-report`, plugin host) |
+| `docs/ZCODE_WORKER_RUNTIME.md`, `docs/AGENT_DISPATCH_PROTOCOL_20261022.md` | Active multi-agent worker runtime & dispatch governance docs |
+| `memory/archive/CURRENT_STATE_ARCHIVE_{20261023,20261117,20261210}.md` | Read-only historical archives split off from `memory/CURRENT_STATE.md` to enforce the 40KB cap |
 | `docs/agents/crawl_source_index.md`, `paa_har_snapshot.md`, `crawler_contract.md` | Reference/evidence summaries for crawler work; raw samples remain default-deny |
 | `docs/agents/research_notes.md` | Scratch exploration notes; durable findings must be promoted to memory or active docs |
 | `DELIVERABLE_UPDATE_MODES_PILOT_ARCHITECTURE.md` | Active architecture reference for the implemented dual-mode (interactive/background) deliverable sync |
@@ -69,7 +75,7 @@ Tracked documentation, grouped by status:
 | `docs/DELIVERABLE_CONSOLE_AUDIT_20260916.md` | 已实施控制台八项修复的口径、审计及后端验证证据 |
 | `docs/DELIVERABLE_CONSOLE_UI_TODO_20260916.md` | 受影响 UI 与用户手工验收清单；尚未验收 |
 | `docs/EWO_IMPLEMENTATION_20260915.md` | EWO v2 实施记录及 2026-09-16 控制台补充；历史评审通过链接保留 |
-| `README.md` | Active user entrypoint for WebUI/CLI/Worker; code structure is delegated to `PROJECT_MAP.md` |
+| `README.md` | Active user entrypoint for VSE-WebUI (11 plugins), onedir/Worker/Agent CLI sentinels, and doc navigation; code structure is delegated to `PROJECT_MAP.md` |
 | `PROJECT_MAP.md` | Agent-facing generated code map; default navigation entrypoint, allowlist-driven and checked by `tools/generate_project_map.py` |
 
 Document lifecycle rules:
