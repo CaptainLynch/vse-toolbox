@@ -99,3 +99,21 @@ def test_pull_request_workflow_runs_map_check() -> None:
     assert "pull_request:" in workflow
     assert "python tools/generate_project_map.py --check" in workflow
     assert "python -m pytest tests/test_project_map.py -q" in workflow
+
+
+def test_pull_request_workflow_installs_conftest_cross_platform_deps() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "verify-project-map.yml").read_text(
+        encoding="utf-8"
+    )
+
+    install_lines = [
+        line.strip()
+        for line in workflow.splitlines()
+        if "pip install" in line
+    ]
+    assert install_lines, "verify-project-map workflow must install test deps"
+    install_cmd = " ".join(install_lines)
+    for pkg in ("pytest", "Flask", "requests"):
+        assert pkg in install_cmd
+    for win_pkg in ("pywin32", "xlwings"):
+        assert win_pkg not in install_cmd

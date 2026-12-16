@@ -53,7 +53,9 @@ DOMAIN_REF = "domain"
 DEFAULT_AUTO_HOUR = 8
 AUTO_MAX_ATTEMPTS = 3
 #: 这些失败重试也不会好，还可能锁定域账号：当天停止自动重试。
-AUTO_STOP_CODES = frozenset({"credential_missing", "credential_unavailable", "login_failed", "login_unsupported"})
+AUTO_STOP_CODES = frozenset({
+    "credential_missing", "credential_unavailable", "login_failed", "login_unsupported", "header_mismatch",
+})
 _LOCK_STALE_SECONDS = 30 * 60
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _STEM_RE = re.compile(r"^tir_[A-Za-z0-9-]{1,24}_\d{8}-\d{8}_[0-9a-f]{8}$")
@@ -280,21 +282,24 @@ def _next_run_id(data_dir: Path) -> int:
 
 
 def header_check(content: bytes) -> dict[str, Any]:
-    """Compare row 1 of the workbook with the sample's 50 headers (via ``services.xlsx_preview``)."""
-    from services.xlsx_preview import XLSXPreviewError, read_xlsx_preview
+    """Compare row 1 of the workbook with the 50-column contract in memory (zero temp files)."""
+    from services.xlsx_preview import XLSXPreviewError, read_xlsx_header_row_bytes
 
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "check.xlsx"
-        path.write_bytes(content)
-        try:
-            preview = read_xlsx_preview(path, max_rows=2)
-        except (XLSXPreviewError, OSError, ValueError) as exc:
-            return {"ok": False, "columns": 0, "reason": type(exc).__name__}
-    first = preview.rows[0] if preview.rows else []
+    try:
+        first, has_extra = read_xlsx_header_row_bytes(content, max_columns=len(P.EXPECTED_HEADERS))
+    except (XLSXPreviewError, OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", None) or type(exc).__name__
+        return {"ok": False, "columns": 0, "reason": str(reason)}
     headers = [str(value if value is not None else "").strip() for value in first]
     while headers and not headers[-1]:
         headers.pop()
-    return {"ok": tuple(headers) == P.EXPECTED_HEADERS, "columns": len(headers)}
+    ok = (not has_extra) and (tuple(headers) == P.EXPECTED_HEADERS)
+    result: dict[str, Any] = {"ok": ok, "columns": len(headers)}
+    if has_extra:
+        result["reason"] = "extra_columns"
+    elif not ok:
+        result["reason"] = "header_mismatch"
+    return result
 
 
 def login_name(username: str) -> str:
@@ -379,10 +384,13 @@ def run_export(
         except CredentialProviderError:
             raise TirError("credential_unavailable") from None
         progress("save", 90)
+        check = header_check(result.content)
+        if not check.get("ok"):
+            reason = str(check.get("reason") or "header_mismatch")
+            raise TirError("header_mismatch", f"columns={check.get('columns', 0)}, reason={reason}")
         run_id = _next_run_id(data_dir)
         artifact = store.write_bytes(result.content, source=ARCHIVE_SOURCE, report=ARCHIVE_REPORT, run_id=run_id,
                                      file_name=result.file_name, artifact_type=ARTIFACT_TYPE)
-        check = header_check(result.content)
         manifest = store.write_json(
             {
                 # 与 services/scheduled_archive_connectors.py 中官方工作簿 manifest 同一组键

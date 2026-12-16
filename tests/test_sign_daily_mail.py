@@ -7,7 +7,6 @@ import base64
 import email
 import importlib.util
 import sys
-import time
 from email import policy
 from pathlib import Path
 
@@ -130,15 +129,9 @@ def test_data_time_falls_back_to_data_date():
     assert M.format_data_time({"snapshotAt": "", "dataDate": "2026-10-03"}) == "2026-10-03"
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset only exists on POSIX; Windows uses the system zone")
-def test_data_time_is_local(monkeypatch):  # 审计
-    monkeypatch.setenv("TZ", "Asia/Shanghai")
-    time.tzset()
-    try:
-        assert M.format_data_time({"snapshotAt": "2026-10-03T01:23:45.123456Z"}) == "2026-10-03 09:23"
-    finally:
-        monkeypatch.delenv("TZ")
-        time.tzset()
+@pytest.mark.parametrize("source", ["2026-10-03T17:23:45.123456Z", "2026-10-04T01:23:45"])
+def test_data_time_uses_beijing_business_time(source):
+    assert M.format_data_time({"snapshotAt": source}) == "2026-10-04 01:23"
 
 
 def test_no_total_rate_owed_or_first_generation_text_and_column_count():

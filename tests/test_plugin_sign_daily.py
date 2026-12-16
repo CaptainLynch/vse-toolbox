@@ -1490,12 +1490,12 @@ def test_baseline_file_name_is_escaped_and_path_stays_out_of_body(client, tmp_pa
     _, http, _, _ = client
     folder = tmp_path / "secret-folder"
     folder.mkdir()
-    original = _workbook(folder, _rows(), name="<b>x&y.xlsx")
+    original = _workbook(folder, _rows(), name="x&y's.xlsx")
     _ok(_set_file_by_path(http, original))
     original.unlink()
     report = _today_report(http, tmp_path)
-    assert "<b>x&y" not in report["html"] and "&lt;b&gt;x&amp;y" in report["html"]
-    assert "<b>x&y" in report["text"]  # 纯文本照原样
+    assert "x&y's" not in report["html"] and "x&amp;y&#x27;s" in report["html"]
+    assert "x&y's" in report["text"]  # 纯文本照原样
     assert "secret-folder" not in report["html"] and "secret-folder" not in report["text"]
     assert "secret-folder" in report["importMeta"]["baseline"]["originalPath"]
 

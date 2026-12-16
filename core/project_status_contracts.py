@@ -124,6 +124,39 @@ def find_deliverable_id_by_form_key(form_key: str) -> str | None:
     return None
 
 
+def select_deliverable_summary(analysis_summary, form_summary, aggregate):
+    return analysis_summary or (None if aggregate else form_summary)
+
+
+def display_summary(state, analysis_link, form_link, aggregate):
+    if state != "snapshot":
+        return None
+    analysis = analysis_link.get("summary") if analysis_link else None
+    form = form_link.get("summary") if form_link else None
+    chosen = select_deliverable_summary(analysis, form, aggregate)
+    if not chosen:
+        return None
+    source = analysis_link if analysis is not None else form_link
+    return {
+        **{key: int(chosen.get(key) or 0) for key in ("total", "completed", "incomplete", "overdue")},
+        "snapshotAt": source.get("snapshotAt") if source else None,
+    }
+
+
+def counts_toward_completion(deliverable_id):
+    return project_status_source_capabilities(deliverable_id).get("countsTowardCompletion") is not False
+
+
+def deliverable_board_counts(state, status, schedule_state):
+    """Return booleans for the saved value states used by both overview adapters."""
+    value = state in ("manual", "snapshot")
+    return (
+        value and status == "已完成",
+        not value,
+        value and (status == "已逾期" or (state != "snapshot" and schedule_state == "overdue")),
+    )
+
+
 def deliverable_display_state(
     binding_mode: str,
     binding_enabled: bool,
@@ -152,7 +185,7 @@ def deliverable_display_state(
       判定：有最新有效表单快照（total>0）即快照态（沿用快照换算）；
       无快照或 total=0 为待同步（不展示编造数值）。
     """
-    display_summary = analysis_summary or (None if aggregate else form_summary)
+    display_summary = select_deliverable_summary(analysis_summary, form_summary, aggregate)
     total = int(display_summary.get("total") or 0) if display_summary else None
 
     if form_snapshot_driven:

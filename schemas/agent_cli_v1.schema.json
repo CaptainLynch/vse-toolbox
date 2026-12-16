@@ -1,0 +1,2925 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VSE Agent CLI v1 response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "command",
+    "status",
+    "data",
+    "error",
+    "meta",
+    "artifacts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "command": {
+      "enum": [
+        "help",
+        "capabilities",
+        "sign-daily.show",
+        "project-overview.list",
+        "project-overview.show",
+        "deliverable-forms.list",
+        "deliverable-forms.query",
+        null
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "empty",
+        "no_snapshot",
+        "not_found",
+        "blocked",
+        "db_unavailable",
+        "invalid_request",
+        "internal_error"
+      ]
+    },
+    "data": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "redaction",
+        "truncated",
+        "lists",
+        "warnings"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "archive",
+            "fixture",
+            "txt",
+            "sqlite",
+            "static",
+            null
+          ]
+        },
+        "redaction": {
+          "const": "business-minimal-v1"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "lists": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "progress.items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "overdueItems": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "regressItems": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "ownerGroups": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "ownerItems": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "projects": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "phases": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "milestones": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "deliverables": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "statistics.statusDistribution": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "sectionDistribution": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "sectionCosts": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "d5.vehicles": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "d5.linkDetails": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "focusItems": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "total",
+                "returned",
+                "truncated"
+              ],
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "returned": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "progress_unavailable",
+              "legacy_naive_time",
+              "invalid_cost_value"
+            ]
+          },
+          "maxItems": 8
+        },
+        "paletteSource": {
+          "enum": [
+            "default",
+            "stored_report"
+          ]
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "relativePath",
+          "mime",
+          "bytes",
+          "sha256"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "external",
+              "sections",
+              "approval",
+              "report",
+              "risk",
+              "section",
+              "ncr-cost"
+            ]
+          },
+          "relativePath": {
+            "type": "string",
+            "pattern": "^(?:[^/:\\\\]+/)+(?:external|sections|approval|risk|section|ncr-cost)\\.svg$|^(?:[^/:\\\\]+/)+report\\.eml$"
+          },
+          "mime": {
+            "enum": [
+              "image/svg+xml",
+              "message/rfc822"
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "maxItems": 4
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "command": {
+          "const": "help"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/help"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "capabilities"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/capabilities"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "sign-daily.show"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/signDaily"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "project-overview.list"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/overviewList"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "project-overview.show"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/overviewShow"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "deliverable-forms.list"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/formsList"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "deliverable-forms.query"
+        },
+        "status": {
+          "const": "ok"
+        },
+        "data": {
+          "$ref": "#/$defs/formsQuery"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "command": {
+          "const": "deliverable-forms.query"
+        },
+        "status": {
+          "const": "empty"
+        },
+        "error": {
+          "type": "null"
+        },
+        "data": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/formsQuery"
+            },
+            {
+              "properties": {
+                "physicalRowCount": {
+                  "const": 0
+                },
+                "metricCount": {
+                  "const": 0
+                },
+                "emptyReason": {
+                  "enum": [
+                    "source_empty",
+                    "no_match"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "no_snapshot"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "report_absent",
+                "scope_absent",
+                "form_snapshot_absent"
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "not_found"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "phase_absent",
+                "workspace_project_absent"
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "blocked"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "input_budget_exceeded",
+                "scope_unverified",
+                "gate_unverified",
+                "manual_eml_unavailable",
+                "long_cycle_review",
+                "status_code_unmapped",
+                "sign_version_mismatch",
+                "artifact_budget_exceeded",
+                "output_budget_exceeded"
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "db_unavailable"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "db_missing",
+                "open_failed",
+                "ambiguous_root",
+                "invalid_project_registry",
+                "schema_missing",
+                "busy",
+                "read_timeout",
+                "invalid_database",
+                "wal_access",
+                "evidence_incomplete",
+                "invalid_snapshot_time"
+              ]
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "busy",
+                      "read_timeout"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "retryable": {
+                    "const": true
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "retryable": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "invalid_request"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "invalid_arguments",
+                "invalid_date",
+                "invalid_timestamp",
+                "invalid_limit",
+                "invalid_workspace_project",
+                "binding_conflict",
+                "fixture_project",
+                "baseline_pair_required",
+                "invalid_baseline_date",
+                "artifact_options",
+                "unsupported_filter",
+                "unsafe_path",
+                "invalid_txt",
+                "input_unavailable",
+                "output_exists",
+                "output_parent_unavailable"
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "internal_error"
+        },
+        "data": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "unexpected_error",
+                "publish_failed",
+                "chart_cid_mismatch"
+              ]
+            },
+            "retryable": {
+              "const": false
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {},
+          "maxItems": 0
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "help": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands",
+        "schema"
+      ],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 7
+        },
+        "schema": {
+          "const": "agent_cli_v1.schema.json"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands",
+        "schema",
+        "formKeys",
+        "signContractVersion",
+        "hostVersion",
+        "frozen",
+        "pythonVersion",
+        "sqliteVersion",
+        "statuses",
+        "overdueStates",
+        "budgets",
+        "limit",
+        "rootOptions",
+        "signModes",
+        "artifactKinds",
+        "costUnits",
+        "legacySignScope"
+      ],
+      "properties": {
+        "commands": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "help",
+            "capabilities",
+            "sign-daily.show",
+            "project-overview.list",
+            "project-overview.show",
+            "deliverable-forms.list",
+            "deliverable-forms.query"
+          ],
+          "properties": {
+            "help": {
+              "type": "string"
+            },
+            "capabilities": {
+              "type": "string"
+            },
+            "sign-daily.show": {
+              "type": "string"
+            },
+            "project-overview.list": {
+              "type": "string"
+            },
+            "project-overview.show": {
+              "type": "string"
+            },
+            "deliverable-forms.list": {
+              "type": "string"
+            },
+            "deliverable-forms.query": {
+              "type": "string"
+            }
+          }
+        },
+        "schema": {
+          "const": "agent_cli_v1.schema.json"
+        },
+        "formKeys": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "VPI-T2-D3",
+              "aras_paa",
+              "aras_ncr_progress",
+              "aras_ncr_detail",
+              "tdc_data_model",
+              "tdc_sor"
+            ]
+          },
+          "maxItems": 6,
+          "minItems": 6,
+          "uniqueItems": true
+        },
+        "signContractVersion": {
+          "const": 1
+        },
+        "hostVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frozen": {
+          "type": "boolean"
+        },
+        "pythonVersion": {
+          "type": "string"
+        },
+        "sqliteVersion": {
+          "type": "string"
+        },
+        "statuses": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "empty",
+            "no_snapshot",
+            "not_found",
+            "blocked",
+            "db_unavailable",
+            "invalid_request",
+            "internal_error"
+          ],
+          "properties": {
+            "ok": {
+              "const": 0
+            },
+            "empty": {
+              "const": 10
+            },
+            "no_snapshot": {
+              "const": 11
+            },
+            "not_found": {
+              "const": 12
+            },
+            "blocked": {
+              "const": 13
+            },
+            "db_unavailable": {
+              "const": 20
+            },
+            "invalid_request": {
+              "const": 21
+            },
+            "internal_error": {
+              "const": 70
+            }
+          }
+        },
+        "overdueStates": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "overdue",
+              "on_time",
+              "unknown",
+              "not_applicable"
+            ]
+          },
+          "maxItems": 4
+        },
+        "budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stdoutBytes",
+            "rows",
+            "inputBytes",
+            "chartBytes",
+            "emlBytes",
+            "artifactBytes",
+            "chartPixels",
+            "txtBytes",
+            "txtRows"
+          ],
+          "properties": {
+            "stdoutBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "inputBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "chartBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "emlBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "artifactBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "chartPixels": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "txtBytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "txtRows": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "limit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min",
+            "max",
+            "default"
+          ],
+          "properties": {
+            "min": {
+              "const": 1
+            },
+            "max": {
+              "const": 50
+            },
+            "default": {
+              "const": 10
+            }
+          }
+        },
+        "rootOptions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "--data-root",
+              "--workspace-project"
+            ]
+          },
+          "maxItems": 2
+        },
+        "signModes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "archive",
+              "fixture",
+              "txt"
+            ]
+          },
+          "maxItems": 3
+        },
+        "artifactKinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "external",
+              "sections",
+              "approval",
+              "report",
+              "risk",
+              "section",
+              "ncr-cost"
+            ]
+          },
+          "maxItems": 7
+        },
+        "costUnits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "investment",
+            "vehicleChange"
+          ],
+          "properties": {
+            "investment": {
+              "const": "万元"
+            },
+            "vehicleChange": {
+              "const": "元"
+            }
+          }
+        },
+        "legacySignScope": {
+          "const": "requires_exact_source_evidence"
+        }
+      }
+    },
+    "signMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "flows",
+        "parts",
+        "complete",
+        "locked",
+        "countersignDone",
+        "countersignRate",
+        "totalRate",
+        "t2Rate"
+      ],
+      "properties": {
+        "flows": {
+          "type": "integer"
+        },
+        "parts": {
+          "type": "integer"
+        },
+        "complete": {
+          "type": "integer"
+        },
+        "locked": {
+          "type": "integer"
+        },
+        "countersignDone": {
+          "type": "integer"
+        },
+        "countersignRate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[-+]?\\d+(?:\\.\\d)?$"
+        },
+        "totalRate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[-+]?\\d+(?:\\.\\d)?$"
+        },
+        "t2Rate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[-+]?\\d+(?:\\.\\d)?$"
+        }
+      }
+    },
+    "signSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "longCycle"
+      ],
+      "properties": {
+        "total": {
+          "$ref": "#/$defs/signMetrics"
+        },
+        "longCycle": {
+          "$ref": "#/$defs/signMetrics"
+        }
+      }
+    },
+    "signDaily": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "businessDate",
+        "dataDate",
+        "snapshotAt",
+        "stale",
+        "scope",
+        "summary",
+        "baseline",
+        "delta",
+        "progress",
+        "overdueItems",
+        "regressItems",
+        "ownerGroups",
+        "longCycle",
+        "gates",
+        "provenance"
+      ],
+      "properties": {
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "businessDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "dataDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "snapshotAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "projects",
+            "departments",
+            "watchlistOnly",
+            "coverage"
+          ],
+          "properties": {
+            "projects": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "maxItems": 1,
+              "minItems": 1
+            },
+            "departments": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "watchlistOnly": {
+              "type": "boolean"
+            },
+            "coverage": {
+              "enum": [
+                "all",
+                "watchlist",
+                null
+              ]
+            }
+          }
+        },
+        "summary": {
+          "$ref": "#/$defs/signSummary"
+        },
+        "baseline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/signSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/signSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "baseDate",
+                "remainingBefore",
+                "remainingNow",
+                "remainingChange",
+                "newlyCompletedCount",
+                "newCount",
+                "removedCount",
+                "regressCount",
+                "items"
+              ],
+              "properties": {
+                "baseDate": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remainingBefore": {
+                  "type": "integer"
+                },
+                "remainingNow": {
+                  "type": "integer"
+                },
+                "remainingChange": {
+                  "type": "integer"
+                },
+                "newlyCompletedCount": {
+                  "type": "integer"
+                },
+                "newCount": {
+                  "type": "integer"
+                },
+                "removedCount": {
+                  "type": "integer"
+                },
+                "regressCount": {
+                  "type": "integer"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "serial",
+                      "remainingBefore",
+                      "remainingNow",
+                      "change",
+                      "kind"
+                    ],
+                    "properties": {
+                      "serial": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remainingBefore": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "remainingNow": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "change": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "new",
+                          "completed",
+                          "progress",
+                          "regress",
+                          "unchanged"
+                        ]
+                      }
+                    }
+                  },
+                  "maxItems": 50
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overdueItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "serial",
+              "stage",
+              "days"
+            ],
+            "properties": {
+              "serial": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stage": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "days": {
+                "type": "integer"
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "regressItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "serial",
+              "remainingBefore",
+              "remainingNow",
+              "change"
+            ],
+            "properties": {
+              "serial": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "remainingBefore": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "remainingNow": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "change": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "ownerGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "owner",
+              "area",
+              "flowCount",
+              "total",
+              "returned",
+              "items"
+            ],
+            "properties": {
+              "owner": {
+                "type": "string"
+              },
+              "area": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "flowCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "returned": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "serial",
+                    "stage",
+                    "days",
+                    "addSign",
+                    "returned",
+                    "external"
+                  ],
+                  "properties": {
+                    "serial": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "stage": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "days": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "addSign": {
+                      "type": "boolean"
+                    },
+                    "returned": {
+                      "type": "boolean"
+                    },
+                    "external": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "maxItems": 50
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "longCycle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reviewCount",
+            "excludedCount",
+            "missCount"
+          ],
+          "properties": {
+            "reviewCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "excludedCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "missCount": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "exportBlocked",
+            "statusBlocked"
+          ],
+          "properties": {
+            "exportBlocked": {
+              "const": false
+            },
+            "statusBlocked": {
+              "const": false
+            }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "synthetic",
+            "settingsSource",
+            "baselineDate",
+            "baselineRejected",
+            "scopeProofVersion",
+            "seedVersion"
+          ],
+          "properties": {
+            "synthetic": {
+              "type": "boolean"
+            },
+            "settingsSource": {
+              "enum": [
+                "synthetic",
+                "release_seed",
+                "stored_report"
+              ]
+            },
+            "baselineDate": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "baselineRejected": {
+              "type": ["boolean", "null"]
+            },
+            "scopeProofVersion": {
+              "enum": [
+                1,
+                null
+              ]
+            },
+            "seedVersion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sourceCounts": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "tdc",
+                    "ibom"
+                  ],
+                  "properties": {
+                    "tdc": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "ibom": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "overviewList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceProjectId",
+        "projects",
+        "phases"
+      ],
+      "properties": {
+        "workspaceProjectId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(main|p[0-9]{1,4})$"
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "active"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^(main|p[0-9]{1,4})$"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "active": {
+                "type": "boolean"
+              }
+            }
+          },
+          "maxItems": 10
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phaseId",
+              "displayName",
+              "startDate",
+              "endDate",
+              "updatedAt"
+            ],
+            "properties": {
+              "phaseId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "displayName": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "startDate": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "endDate": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "updatedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 10
+        }
+      }
+    },
+    "overviewShow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceProjectId",
+        "asOf",
+        "phase",
+        "milestones",
+        "deliverables",
+        "counts"
+      ],
+      "properties": {
+        "workspaceProjectId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^(main|p[0-9]{1,4})$"
+        },
+        "asOf": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "displayName",
+            "startDate",
+            "endDate",
+            "updatedAt",
+            "status",
+            "overallProgress",
+            "plannedProgress",
+            "currentStage"
+          ],
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "displayName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "startDate": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "endDate": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "updatedAt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "overallProgress": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "plannedProgress": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "currentStage": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "date",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "deliverables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "source",
+              "displayState",
+              "effectiveStatus",
+              "effectiveProgress",
+              "progressSource",
+              "boardVisible",
+              "snapshotState",
+              "snapshotAt",
+              "lastSuccessAt",
+              "freshness"
+            ],
+            "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "displayState": {
+                "enum": [
+                  "manual",
+                  "paused",
+                  "snapshot",
+                  "pending_config",
+                  "pending_first_sync",
+                  "sync_failed",
+                  "no_source_records"
+                ]
+              },
+              "effectiveStatus": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effectiveProgress": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "progressSource": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "boardVisible": {
+                "type": "boolean"
+              },
+              "snapshotState": {
+                "enum": [
+                  "absent",
+                  "empty",
+                  "present",
+                  "unavailable"
+                ]
+              },
+              "snapshotAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "lastSuccessAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "freshness": {
+                "enum": [
+                  "fresh",
+                  "stale",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "visible",
+            "completed",
+            "risk"
+          ],
+          "properties": {
+            "visible": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "completed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "risk": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "formsList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forms"
+      ],
+      "properties": {
+        "forms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "formKey",
+              "reportType",
+              "snapshotState",
+              "snapshotAt",
+              "rowCount"
+            ],
+            "properties": {
+              "formKey": {
+                "enum": [
+                  "VPI-T2-D3",
+                  "aras_paa",
+                  "aras_ncr_progress",
+                  "aras_ncr_detail",
+                  "tdc_data_model",
+                  "tdc_sor"
+                ]
+              },
+              "reportType": {
+                "type": "string"
+              },
+              "snapshotState": {
+                "enum": [
+                  "absent",
+                  "empty",
+                  "present"
+                ]
+              },
+              "snapshotAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rowCount": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 6,
+          "minItems": 6
+        }
+      }
+    },
+    "countLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "count"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "costValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "amount",
+        "count",
+        "unit"
+      ],
+      "properties": {
+        "amount": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit": {
+          "enum": [
+            "万元",
+            "元"
+          ]
+        }
+      }
+    },
+    "costMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "investmentEstimate",
+        "investmentApproved",
+        "vehicleChangeEstimate",
+        "vehicleChangeApproved"
+      ],
+      "properties": {
+        "investmentEstimate": {
+          "$ref": "#/$defs/costValue"
+        },
+        "investmentApproved": {
+          "$ref": "#/$defs/costValue"
+        },
+        "vehicleChangeEstimate": {
+          "$ref": "#/$defs/costValue"
+        },
+        "vehicleChangeApproved": {
+          "$ref": "#/$defs/costValue"
+        }
+      }
+    },
+    "d5": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "linksAvailable",
+        "declarationsScope",
+        "countUnit",
+        "linkCounts",
+        "vehicles",
+        "linkDetails",
+        "linkedInstanceCount",
+        "combinedInstanceCount",
+        "linkedDistinctSerialCount",
+        "combinedDistinctSerialCount",
+        "missingSerialCount"
+      ],
+      "properties": {
+        "linksAvailable": {
+          "type": "boolean"
+        },
+        "declarationsScope": {
+          "const": "snapshot"
+        },
+        "countUnit": {
+          "const": "instance"
+        },
+        "linkCounts": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "matched",
+                "source_mismatch",
+                "missing",
+                "conflict"
+              ],
+              "properties": {
+                "matched": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_mismatch": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "missing": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "conflict": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vehicles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "vehicle",
+              "projectOnly",
+              "linkedArchitecture",
+              "combined"
+            ],
+            "properties": {
+              "vehicle": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "projectOnly": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "rows",
+                  "instances",
+                  "completed",
+                  "active",
+                  "discarded",
+                  "completionRate"
+                ],
+                "properties": {
+                  "rows": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "instances": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "completed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "active": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "discarded": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "completionRate": {
+                    "type": "number"
+                  }
+                }
+              },
+              "linkedArchitecture": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "declared",
+                      "matched",
+                      "instances",
+                      "completed",
+                      "active",
+                      "discarded"
+                    ],
+                    "properties": {
+                      "declared": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "matched": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "instances": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "completed": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "active": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "discarded": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "combined": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "instances",
+                      "completed",
+                      "active",
+                      "discarded",
+                      "completionRate"
+                    ],
+                    "properties": {
+                      "instances": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "completed": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "active": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "discarded": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "completionRate": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "linkDetails": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "vehicle",
+              "serial",
+              "status",
+              "instanceNo",
+              "projectModel"
+            ],
+            "properties": {
+              "vehicle": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "serial": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "matched",
+                  "source_mismatch",
+                  "missing",
+                  "conflict"
+                ]
+              },
+              "instanceNo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "projectModel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 50
+        },
+        "linkedInstanceCount": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "combinedInstanceCount": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "linkedDistinctSerialCount": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "combinedDistinctSerialCount": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "missingSerialCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "formsQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "formKey",
+        "snapshot",
+        "filters",
+        "emptyReason",
+        "physicalRowCount",
+        "metricCount",
+        "statistics",
+        "overdueDistribution",
+        "sectionDistribution",
+        "costMetrics",
+        "sectionCosts",
+        "d5",
+        "focusItems"
+      ],
+      "properties": {
+        "formKey": {
+          "enum": [
+            "VPI-T2-D3",
+            "aras_paa",
+            "aras_ncr_progress",
+            "aras_ncr_detail",
+            "tdc_data_model",
+            "tdc_sor"
+          ]
+        },
+        "snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "rowCount"
+          ],
+          "properties": {
+            "at": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rowCount": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "vehicle",
+            "section",
+            "status",
+            "overdue"
+          ],
+          "properties": {
+            "vehicle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "section": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "overdue": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "overdue",
+                    "on_time",
+                    "unknown",
+                    "not_applicable"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "emptyReason": {
+          "enum": [
+            "source_empty",
+            "no_match",
+            null
+          ]
+        },
+        "physicalRowCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "metricCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statistics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "inFlightCount",
+            "statusDistribution",
+            "stagnation",
+            "invalidActivityDateCount"
+          ],
+          "properties": {
+            "inFlightCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "statusDistribution": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/countLabel"
+              },
+              "maxItems": 50
+            },
+            "stagnation": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "sampleCount",
+                    "mean",
+                    "median",
+                    "stdDev",
+                    "max"
+                  ],
+                  "properties": {
+                    "sampleCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "mean": {
+                      "type": "number"
+                    },
+                    "median": {
+                      "type": "number"
+                    },
+                    "stdDev": {
+                      "type": "number"
+                    },
+                    "max": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "invalidActivityDateCount": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "overdueDistribution": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/countLabel"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "sectionDistribution": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/countLabel"
+              },
+              "maxItems": 50
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "costMetrics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/costMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sectionCosts": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "label",
+                  "metrics"
+                ],
+                "properties": {
+                  "label": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "metrics": {
+                    "$ref": "#/$defs/costMetrics"
+                  }
+                }
+              },
+              "maxItems": 50
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "d5": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/d5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "focusItems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "recordNo",
+              "instanceNo",
+              "partNo",
+              "owner",
+              "vehicle",
+              "section",
+              "status",
+              "overdueState",
+              "stagnationDays",
+              "cost",
+              "reasonCodes",
+              "handoff"
+            ],
+            "properties": {
+              "recordNo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instanceNo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "partNo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "owner": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "vehicle": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "section": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "overdueState": {
+                "enum": [
+                  "overdue",
+                  "on_time",
+                  "unknown",
+                  "not_applicable"
+                ]
+              },
+              "stagnationDays": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "cost": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/costMetrics"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasonCodes": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "overdue",
+                    "stagnation",
+                    "status_unknown",
+                    "source_mismatch",
+                    "missing",
+                    "conflict"
+                  ]
+                },
+                "maxItems": 4
+              },
+              "handoff": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "formKey",
+                  "recordNo",
+                  "partNo",
+                  "canLookup"
+                ],
+                "properties": {
+                  "formKey": {
+                    "enum": [
+                      "VPI-T2-D3",
+                      "aras_paa",
+                      "aras_ncr_progress",
+                      "aras_ncr_detail",
+                      "tdc_data_model",
+                      "tdc_sor"
+                    ]
+                  },
+                  "recordNo": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "partNo": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "canLookup": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          },
+          "maxItems": 50
+        }
+      }
+    }
+  }
+}

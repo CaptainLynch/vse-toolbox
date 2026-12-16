@@ -26,9 +26,10 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
-from core.db_manager import DatabaseManager
+if TYPE_CHECKING:
+    from core.db_manager import DatabaseManager
 
 ROLLUP_SETTINGS_KEY = "sectionRollup"
 
@@ -440,6 +441,18 @@ def resolve_section(value: object, index: Mapping[str, str | None] | None) -> st
     return _match_section(value, index)
 
 
+def effective_section_rules(raw: object) -> dict[str, Any]:
+    """Apply saved-rule compatibility and built-in defaults in memory."""
+    if isinstance(raw, Mapping):
+        try:
+            validated = validate_section_rollup(raw, strict=False)
+            if not _matches_previous_default(validated):
+                return validated
+        except SectionRollupError:
+            pass
+    return validate_section_rollup(DEFAULT_SECTION_ROLLUP)
+
+
 class SectionRollupStore:
     """基于 ``app_settings`` KV 的规则存取；独立键，不进入通用设置白名单。"""
 
@@ -458,18 +471,7 @@ class SectionRollupStore:
         执行且结果一致，用户下次在面板保存时自然落盘；任何自定义过的规则
         一律原样返回。
         """
-        raw = self._db.get_app_settings().get(ROLLUP_SETTINGS_KEY)
-        if not isinstance(raw, Mapping):
-            return validate_section_rollup(DEFAULT_SECTION_ROLLUP)
-        try:
-            validated = validate_section_rollup(raw, strict=False)
-        except SectionRollupError:
-            # 写路径保证合法；走到这里只可能是手工改动本地库，此时回退默认
-            # 规则兜底而不是让整个看板不可用。
-            return validate_section_rollup(DEFAULT_SECTION_ROLLUP)
-        if _matches_previous_default(validated):
-            return validate_section_rollup(DEFAULT_SECTION_ROLLUP)
-        return validated
+        return effective_section_rules(self._db.get_app_settings().get(ROLLUP_SETTINGS_KEY))
 
     def save(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """校验并保存规则；``updatedAt`` 由存取层生成（UTC）。"""

@@ -33,6 +33,7 @@ SOURCE_FILES = (
     "tdc_probe_main.py",
     "tdc_probe_cli.py",
     "tools/excel_worker_cli.py",
+    "schemas/agent_cli_v1.schema.json",
 )
 SOURCE_SUFFIXES = frozenset({".py", ".html", ".js", ".css", ".json"})
 SKIP_PARTS = frozenset(
@@ -141,7 +142,9 @@ ROLE_OVERRIDES = {
     "plugins/tir_report/protocol.py": "FineReport TIR数据简表 protocol: parameters/cjkEncode, sessionID, content parsing (pure)",
     "plugins/tir_report/client.py": "FineReport client: login, report session, parameters, original Excel export",
     "plugins/tir_report/service.py": "tir-report export run: original xlsx on disk, same-day reuse, task view",
-    "webui.py": "WebUI source/frozen launcher",
+    "webui.py": "WebUI source/frozen launcher and Agent CLI sentinel",
+    "services/agent_cli/__init__.py": "Agent CLI command dispatch and JSON envelope",
+    "services/agent_cli/db_read.py": "Agent CLI bounded read-only snapshot reader",
     "excel_worker_entry.py": "Frozen Excel Worker launcher",
     "tdc_probe_main.py": "Standalone TDC probe launcher",
     "tdc_probe_cli.py": "Standalone TDC probe CLI adapter",
@@ -315,8 +318,9 @@ def _manual_sections() -> str:
 
         **Approved production scope:** `core/`, `host/`, `plugins/`, `services/`, `web/`,
         `webui.py`, `excel_worker_entry.py`,
-        `tools/excel_worker_cli.py`, `tdc_probe_main.py`, and
-        `tdc_probe_cli.py`. W15-01 起 `main.py`（Rich 交互式 CLI）已下线。
+        `tools/excel_worker_cli.py`, `tdc_probe_main.py`,
+        `tdc_probe_cli.py`, and `schemas/agent_cli_v1.schema.json`.
+        W15-01 起 `main.py`（Rich 交互式 CLI）已下线。
 
         ## Default-deny paths
 
@@ -334,6 +338,7 @@ def _manual_sections() -> str:
         | ~~CLI~~ | 已随 W15-01 下线 | — | `VSE-Toolbox.spec` 已删除 |
         | Excel Worker | `webui.py` (`--excel-worker` 哨兵) | `tools/excel_worker_cli.py`, `core/excel_worker.py` | `VSE-WebUI.spec`（单 exe；`VSE-ExcelWorker.spec` 仅开发机备用） |
         | TDC Probe | `tdc_probe_main.py` | `tdc_probe_cli.py`, `services/tdc_contract_probe.py` | `VSE-TDC-Probe.spec` |
+        | Agent CLI | `webui.py` (`--agent-cli` 哨兵) | `services/agent_cli/`, `schemas/agent_cli_v1.schema.json` | `VSE-WebUI.spec` |
 
         ## Task router
 
@@ -343,6 +348,7 @@ def _manual_sections() -> str:
         | 插件前端 Shell/UI Kit | `web/static/host/shell.js` | `web/static/host/kit.js`, `web/static/host/pages.js`, `web/static/host/api.js` | `tests/test_host_frontend.py` |
         | 交付物表单插件/表单定义 | `core/form_registry.py` | `plugins/deliverable_forms/backend.py`, `services/deliverable_form_analysis.py` | `tests/test_plugin_deliverable_forms.py` |
         | 3D单签署日报插件 | `plugins/sign_daily/rules.py` | `plugins/sign_daily/service.py`, `plugins/sign_daily/settings.py`, `plugins/sign_daily/mail.py`, `plugins/sign_daily/backend.py`, `plugins/sign_daily/static/report.js` | `tests/test_sign_daily_rules.py`, `tests/test_plugin_sign_daily.py` |
+        | 公司 Agent 只读日报与交付物 | `services/agent_cli/__init__.py` | `services/agent_cli/db_read.py`, `schemas/agent_cli_v1.schema.json`, `skills/vse-sign-daily/SKILL.md`, `skills/vse-deliverables/SKILL.md` | `tests/test_agent_cli_*.py` |
         | TIR数据简表插件/帆软导出 | `plugins/tir_report/protocol.py` | `plugins/tir_report/client.py`, `plugins/tir_report/service.py`, `plugins/tir_report/backend.py`, `tools/tir_export_cli.py`, `tools/tir_probe.py` | `tests/test_plugin_tir_report.py` |
         | Web/API/UI | `web/app.py` | `web/static/host/shell.js`, `web/templates/dashboard.html` | `tests/*web*.py` |
         | Aras EWO/PAA/NCR | `web/app.py` | `services/aras_auth.py`, `services/aras_crawler.py`, `services/aras_export.py` | `tests/*aras*.py` |

@@ -22,9 +22,6 @@ import os
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
-import webbrowser
 from pathlib import Path
 from typing import Callable
 
@@ -135,6 +132,10 @@ def _open_browser_when_ready(
     ``on_ready`` 在**真正打开浏览器之前**调用：开发态用它进程内预置一张
     ``delivery="claim"`` 窗口授权（TTL 10 秒，必须紧贴打开动作）。
     """
+    import urllib.error
+    import urllib.request
+    import webbrowser
+
     probe_url = f"{url.rstrip('/')}/api/version"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -279,6 +280,10 @@ if __name__ == "__main__":
     # freeze_support() 必须早于哨兵判断：否则 multiprocessing 的派生进程
     # （--multiprocessing-fork）会被误判为一次宿主启动。
     multiprocessing.freeze_support()
+    if sys.argv[1:2] == ["--agent-cli"]:
+        from services.agent_cli import main as agent_main
+
+        raise SystemExit(agent_main(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == "--excel-worker":
         raise SystemExit(_excel_worker_main(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] in ("--sign-daily-probe", "--sign-daily-probe-child"):

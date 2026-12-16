@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import webui
@@ -50,7 +51,7 @@ def test_parser_sync_scheduler_flag_defaults_on() -> None:
 def test_probe_opens_browser_once_service_is_ready(monkeypatch) -> None:
     """服务监听就绪后探测成功并调用 webbrowser.open_new_tab 恰好一次。"""
     opened: list[str] = []
-    monkeypatch.setattr(webui.webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
@@ -81,7 +82,7 @@ def test_probe_opens_browser_once_service_is_ready(monkeypatch) -> None:
 def test_probe_gives_up_gracefully_when_no_service(monkeypatch) -> None:
     """无服务监听时探测超时放弃：不唤起浏览器、不抛异常。"""
     opened: list[str] = []
-    monkeypatch.setattr(webui.webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
 
     # 占用一个空闲端口但无服务监听
     import socket
@@ -98,7 +99,7 @@ def test_probe_gives_up_gracefully_when_no_service(monkeypatch) -> None:
 def test_probe_accepts_http_error_as_readiness(monkeypatch) -> None:
     """端口已监听但返回 404 等错误码同样视为就绪（仅探测连通性）。"""
     opened: list[str] = []
-    monkeypatch.setattr(webui.webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(webbrowser, "open_new_tab", lambda url: opened.append(url) or True)
 
     class NotFoundHandler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802

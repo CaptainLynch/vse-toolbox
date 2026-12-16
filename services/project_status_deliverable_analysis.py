@@ -13,13 +13,15 @@ import hashlib
 import json
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from core.db_manager import DatabaseManager
 from core.project_status_contracts import project_status_source_capabilities
 from core.redaction import redact_sensitive_text
 from core.time_rules import overdue_state
 from services.deliverable_form_analysis import TDC_DATA_MODEL_COMPLETED_STATUSES
+
+if TYPE_CHECKING:
+    from core.db_manager import DatabaseManager
 
 # EWO 的业务范围由来源系统的 `_rsp_smt` 字段决定。这里的常量同时供
 # Aras 连接器和交付物分析使用，避免查询范围与展示范围出现两套口径。
@@ -872,10 +874,38 @@ def summarize_analysis_items(
     }
 
 
+def is_ewo_deliverable(deliverable_id: str, deliverable: Mapping[str, Any]) -> bool:
+    report = str(project_status_source_capabilities(deliverable_id).get("reportType") or "").strip().casefold()
+    source = re.sub(r"[\s_-]+", "", str(deliverable.get("source") or "")).casefold()
+    return report == "ewo" and source == "arasewo"
+
+
+def analysis_link_summary(latest, *, items=None, today=None):
+    snapshot_at = latest.get("snapshot_at")
+    counts = latest if items is None else summarize_analysis_items(items, snapshot_at=snapshot_at, today=today)
+    return {"snapshotAt": snapshot_at, "summary": {
+        key: int(counts.get(f"{key}_count") or 0) for key in ("total", "completed", "incomplete", "overdue")
+    }}
+
+
+def normalize_cached_analysis_item(row, *, historical_ewo):
+    current = dict(row)
+    current["extra_fields"] = _parse_extra_fields(current.get("extra_fields_json"))
+    stored_source_type = str(current.get("source_type") or "").strip()
+    if historical_ewo and (not stored_source_type or is_ewo_source_type(stored_source_type)):
+        stage = normalize_ewo_stage(current.get("source_stage") or current.get("source_status"))
+        if not stored_source_type:
+            current["source_type"] = "aras"
+        current["source_stage"] = stage
+        current["is_completed"] = stage == EWO_TERMINAL_STAGE
+    return current
+
+
 class ProjectStatusDeliverableAnalysisService:
-    def __init__(self, db: DatabaseManager, *, clock: Any = None) -> None:
+    def __init__(self, db: DatabaseManager, *, clock: Any = None, phase_id: str = "VPI-T2") -> None:
         self.db = db
         self._clock = clock or date.today
+        self.phase_id = phase_id
 
     def publish(
         self,
@@ -1003,25 +1033,10 @@ class ProjectStatusDeliverableAnalysisService:
         if not rows:
             return None
         latest = rows[0]
-        summary = {
-            "total": int(latest["total_count"]),
-            "completed": int(latest["completed_count"]),
-            "incomplete": int(latest["incomplete_count"]),
-            "overdue": int(latest["overdue_count"]),
-        }
-        if self._is_ewo_deliverable(deliverable_id, deliverable):
-            recalculated = summarize_analysis_items(
-                self._cached_items(deliverable_id, deliverable=deliverable),
-                snapshot_at=latest["snapshot_at"],
-                today=self._clock(),
-            )
-            summary = {
-                "total": int(recalculated["total_count"]),
-                "completed": int(recalculated["completed_count"]),
-                "incomplete": int(recalculated["incomplete_count"]),
-                "overdue": int(recalculated["overdue_count"]),
-            }
-        return {"snapshotAt": latest.get("snapshot_at"), "summary": summary}
+        items = self._cached_items(deliverable_id, deliverable=deliverable) if self._is_ewo_deliverable(
+            deliverable_id, deliverable
+        ) else None
+        return analysis_link_summary(latest, items=items, today=self._clock() if items is not None else None)
 
     def items(
         self,
@@ -1399,13 +1414,7 @@ class ProjectStatusDeliverableAnalysisService:
     def _is_ewo_deliverable(deliverable_id: str, deliverable: Mapping[str, Any]) -> bool:
         # EWO 判定来自能力注册表 reportType（取代 deliverable_id 硬编码），
         # 并用交付物来源文案作为二次约束。
-        report = str(
-            project_status_source_capabilities(deliverable_id).get("reportType") or ""
-        ).strip().casefold()
-        if report != "ewo":
-            return False
-        source = re.sub(r"[\s_-]+", "", str(deliverable.get("source") or "")).casefold()
-        return source == "arasewo"
+        return is_ewo_deliverable(deliverable_id, deliverable)
 
     def _cached_items(
         self,
@@ -1422,25 +1431,7 @@ class ProjectStatusDeliverableAnalysisService:
             stage="all",
             limit=1000,
         )
-        normalized: list[dict[str, Any]] = []
-        for row in rows:
-            current = dict(row)
-            current["extra_fields"] = _parse_extra_fields(
-                current.get("extra_fields_json")
-            )
-            stored_source_type = str(current.get("source_type") or "").strip()
-            if historical_ewo and (
-                not stored_source_type or is_ewo_source_type(stored_source_type)
-            ):
-                stage = normalize_ewo_stage(
-                    current.get("source_stage") or current.get("source_status")
-                )
-                if not stored_source_type:
-                    current["source_type"] = "aras"
-                current["source_stage"] = stage
-                current["is_completed"] = stage == EWO_TERMINAL_STAGE
-            normalized.append(current)
-        return normalized
+        return [normalize_cached_analysis_item(row, historical_ewo=historical_ewo) for row in rows]
 
     @staticmethod
     def _serialize_item(
@@ -1470,7 +1461,7 @@ class ProjectStatusDeliverableAnalysisService:
         }
 
     def _deliverable(self, deliverable_id: str) -> dict[str, Any]:
-        _, _, rows = self.db.get_project_status("VPI-T2")
+        _, _, rows = self.db.get_project_status(self.phase_id)
         for row in rows:
             if str(row["id"]) == deliverable_id:
                 return {

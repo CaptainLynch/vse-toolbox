@@ -143,8 +143,15 @@ def _column_index(reference: str) -> int:
 
 
 def _relationship_target(target: str) -> str:
-    normalized = posixpath.normpath(posixpath.join("xl", target))
-    if normalized.startswith("../") or not normalized.startswith("xl/"):
+    if not isinstance(target, str) or not target or target.startswith("//") or ":" in target:
+        raise XLSXPreviewError(
+            "workbook relationship escapes the XLSX package", reason=REASON_CORRUPT_ZIP
+        )
+    if target.startswith("/"):
+        normalized = posixpath.normpath(target[1:])
+    else:
+        normalized = posixpath.normpath(posixpath.join("xl", target))
+    if normalized == ".." or normalized.startswith("../") or not normalized.startswith("xl/"):
         raise XLSXPreviewError(
             "workbook relationship escapes the XLSX package", reason=REASON_CORRUPT_ZIP
         )
@@ -218,9 +225,11 @@ def _read_sheet_names_and_paths(archive: ZipFile) -> tuple[tuple[str, str], ...]
     for sheet in workbook.findall(f"{{{_MAIN}}}sheets/{{{_MAIN}}}sheet"):
         name = sheet.get("name") or ""
         relation_id = sheet.get(f"{{{_DOC_REL}}}id")
-        target = targets.get(relation_id)
-        if not name or not target:
-            continue
+        target = targets.get(relation_id) if relation_id else None
+        if not name or not relation_id or not isinstance(target, str) or not target.strip():
+            raise XLSXPreviewError(
+                "workbook contains an invalid worksheet relationship", reason=REASON_CORRUPT_ZIP
+            )
         result.append((name, _relationship_target(target)))
     if not result:
         raise XLSXPreviewError(
@@ -383,6 +392,62 @@ def _read_workbook_previews(
     return tuple(previews)
 
 
+def read_xlsx_header_row_bytes(
+    data: bytes,
+    *,
+    max_columns: int = 48,
+) -> tuple[list[object | None], bool]:
+    """Read only the first row of the first worksheet, reporting any non-blank cell beyond max_columns."""
+    if max_columns <= 0:
+        raise ValueError("max_columns must be positive")
+    if len(data) > _MAX_ARCHIVE_BYTES:
+        raise XLSXPreviewError(
+            "workbook is too large for a WebUI preview", reason=REASON_UNREADABLE
+        )
+    head = bytes(data[:SNIFF_BYTES])
+    try:
+        kind = sniff_file_kind(head, len(data))
+        if kind == FILE_KIND_ENCRYPTED_CONTAINER:
+            raise XLSXEncryptedContent()
+        if kind != FILE_KIND_ZIP:
+            raise XLSXPreviewError(f"workbook is not an xlsx package: {kind}", reason=kind)
+        with ZipFile(io.BytesIO(data)) as archive:
+            total_member_bytes = sum(info.file_size for info in archive.infolist())
+            if total_member_bytes > _MAX_TOTAL_MEMBER_BYTES:
+                raise XLSXPreviewError("XLSX members are too large for a WebUI preview")
+            sheet_pairs = _read_sheet_names_and_paths(archive)
+            shared_strings = _read_shared_strings(archive)
+            root = _parse_member_xml(_read_member(archive, sheet_pairs[0][1]))
+            first_row = root.find(f".//{{{_MAIN}}}sheetData/{{{_MAIN}}}row")
+            if first_row is None:
+                return [], False
+            values: list[object | None] = []
+            has_extra_nonblank = False
+            current_column = 0
+            for cell in first_row.findall(_tag("c")):
+                reference = cell.get("r")
+                if reference:
+                    column = _column_index(reference)
+                    current_column = column + 1
+                else:
+                    column = current_column
+                    current_column += 1
+                val = _read_cell_value(cell, shared_strings)
+                if column >= max_columns:
+                    if (val is not None and val != "") or cell.find(_tag("f")) is not None:
+                        has_extra_nonblank = True
+                    continue
+                if len(values) <= column:
+                    values.extend([None] * (column + 1 - len(values)))
+                values[column] = val
+            return values, has_extra_nonblank
+    except (BadZipFile, ET.ParseError, KeyError, OSError) as exc:
+        raise XLSXPreviewError(
+            f"unable to read workbook preview: {type(exc).__name__}",
+            reason=REASON_CORRUPT_ZIP,
+        ) from exc
+
+
 __all__ = [
     "ENCRYPTED_CONTAINER_SIGNATURES",
     "FILE_KINDS",
@@ -391,6 +456,7 @@ __all__ = [
     "XLSXEncryptedContent",
     "XLSXPreview",
     "XLSXPreviewError",
+    "read_xlsx_header_row_bytes",
     "read_xlsx_preview",
     "read_xlsx_preview_bytes",
     "read_xlsx_workbook_preview",

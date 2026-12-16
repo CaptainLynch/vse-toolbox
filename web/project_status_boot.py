@@ -36,9 +36,12 @@ from core.project_status_contracts import (
     MATCH_FIELD_CONTRACT,
     MILESTONE_STATUSES,
     PROJECT_STATUS_SOURCE_CAPABILITIES,
+    counts_toward_completion,
     current_stage_label,
+    deliverable_board_counts,
     deliverable_display_state,
     derive_effective_progress,
+    display_summary,
     find_job_key_by_deliverable_id,
     find_registry_entry_by_deliverable_id,
     milestone_display_status,
@@ -73,6 +76,7 @@ from services.project_status_connectors import build_project_status_ewo_filters
 from services.project_status_deliverable_analysis import (
     EWO_DEFAULT_RSP_DEPARTMENT_EXPRESSION,
     ProjectStatusDeliverableAnalysisService,
+    analysis_link_summary,
 )
 from services.project_status_records import (
     MAX_AGGREGATE_RECORDS,
@@ -279,16 +283,7 @@ def _deliverable_analysis_link(
     snapshots = db.list_project_status_analysis_snapshots(deliverable_id, 1)
     if not snapshots:
         return None
-    latest = snapshots[0]
-    return {
-        "snapshotAt": latest.get("snapshot_at"),
-        "summary": {
-            "total": int(latest.get("total_count") or 0),
-            "completed": int(latest.get("completed_count") or 0),
-            "incomplete": int(latest.get("incomplete_count") or 0),
-            "overdue": int(latest.get("overdue_count") or 0),
-        },
-    }
+    return analysis_link_summary(snapshots[0])
 
 def _deliverable_associations(
     deliverable_id: str,
@@ -716,7 +711,6 @@ def _project_status_payload(
         analysis_link = _deliverable_analysis_link(db, str(row["id"]), analysis_service)
         capabilities = PROJECT_STATUS_SOURCE_CAPABILITIES.get(str(row["id"]), {})
         form_snapshot_driven = bool(capabilities.get("formSnapshotDriven"))
-        counts_toward_completion = capabilities.get("countsTowardCompletion") is not False
         editability = project_status_manual_editability(
             summary, deliverable_id=str(row["id"])
         )
@@ -748,22 +742,7 @@ def _project_status_payload(
         # display 三字段仅在数值态（manual/snapshot）填真实值，其余各态
         # 一律 null，防止 total=0 或暂停残留渗入环图与自动隐藏；
         # effectiveStatus 同源保留（node-overview 消费 item.effectiveStatus）。
-        if display_state == "snapshot" and (
-            analysis_summary or (form_summary if not aggregate_binding else None)
-        ):
-            source_summary = analysis_summary or form_summary or {}
-            source_link = analysis_link if analysis_summary is not None else form_link
-            display_total = int(source_summary.get("total") or 0)
-            display_completed = int(source_summary.get("completed") or 0)
-            display_summary_value: dict[str, Any] | None = {
-                "total": display_total,
-                "completed": display_completed,
-                "incomplete": int(source_summary.get("incomplete") or 0),
-                "overdue": int(source_summary.get("overdue") or 0),
-                "snapshotAt": source_link.get("snapshotAt") if isinstance(source_link, dict) else None,
-            }
-        else:
-            display_summary_value = None
+        display_summary_value = display_summary(display_state, analysis_link, form_link, aggregate_binding)
         # 进度派生单源（core.project_status_contracts.derive_effective_progress）：
         # 快照态按明细 completed/total 换算，其余状态保留手工值。响应里的
         # progress 仍是手工字段（编辑表单预填它并原样保存），派生值只走新键
@@ -816,7 +795,7 @@ def _project_status_payload(
                 "manualEditable": editability["manualEditable"],
                 "readOnlyReason": editability["readOnlyReason"],
                 "formSnapshotDriven": form_snapshot_driven,
-                "countsTowardCompletion": counts_toward_completion,
+                "countsTowardCompletion": counts_toward_completion(str(row["id"])),
                 # 看板可见性由能力注册表单一来源派生（D1/D4 不进两块看板）。
                 # 该字段只影响看板渲染：deliverables 全量字段、
                 # 详情页、分析接口、审计与统计分母一律不变。
@@ -914,38 +893,21 @@ def _project_status_payload(
     # （同步不写 status/progress，paused 无可信进度值——GPT 终审 P1）。
     # countsTowardCompletion=False 的交付物（外部快照驱动 D6-D8，仅展示
     # 参考）不进入价值态汇总——总体进度分母仍为 D1-D5。
-    value_states = {"manual", "snapshot"}
     counting_deliverables = [
         item for item in deliverables if item["countsTowardCompletion"]
     ]
-    completed_count = sum(
-        1 for item in counting_deliverables
-        if item["syncDisplay"]["state"] in value_states
-        and item["effectiveStatus"] == "已完成"
-    )
-    pending_count = sum(
-        1 for item in counting_deliverables
-        if item["syncDisplay"]["state"] not in value_states
-    )
-    risk_count = sum(
-        1 for item in counting_deliverables
-        if item["syncDisplay"]["state"] in value_states
-        and (
-            item["effectiveStatus"] == "已逾期"
-            or (item["syncDisplay"]["state"] != "snapshot" and item["scheduleState"] == "overdue")
-        )
-    )
+    board_counts = [
+        deliverable_board_counts(item["syncDisplay"]["state"], item["effectiveStatus"], item["scheduleState"])
+        for item in counting_deliverables
+    ]
+    completed_count, pending_count, risk_count = (sum(flags) for flags in zip(*board_counts)) if board_counts else (0, 0, 0)
     overall_progress = int(phase_row["overall_progress"])
     planned_progress = int(phase_row["planned_progress"])
     overdue = next(
         (
             item
-            for item in counting_deliverables
-            if item["syncDisplay"]["state"] in value_states
-            and (
-                item["effectiveStatus"] == "已逾期"
-                or (item["syncDisplay"]["state"] != "snapshot" and item["scheduleState"] == "overdue")
-            )
+            for item, (_, _, is_risk) in zip(counting_deliverables, board_counts)
+            if is_risk
         ),
         None,
     )

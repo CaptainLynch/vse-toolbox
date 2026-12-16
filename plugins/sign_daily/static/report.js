@@ -283,7 +283,7 @@ function BaselineFilePanel({ api, file, pinnedDate, disabled, onChanged, flash }
               onChange=${(e) => { setPicked((e.target.files && e.target.files[0]) || null); setProblem(null); }} /></label>
             <p class="vk-muted sd-import-hint">浏览器不会告诉程序文件原来放在哪：以后无法提醒原文件是否被改过，对比以备份为准。</p>`
         : html`<label class="sd-field"><span>完整路径</span>
-            <input value=${pathText} disabled=${lock} placeholder="例如 D:\\报表\\11-01.xlsx"
+            <input value=${pathText} disabled=${lock} placeholder="从盘符开始的完整路径，例如 D 盘「报表」文件夹里的 11-01.xlsx"
               onInput=${(e) => { setPathText(e.target.value); setProblem(null); }} /></label>
             <p class="vk-muted sd-import-hint">在文件上按住 Shift 点右键 →「复制文件地址」，粘贴到这里（带不带引号都行）。可以是电脑上任意位置的 .xlsx / .txt。</p>
             ${pathHint && html`<p class="sd-warn" role="status">${pathHint}</p>`}`}
@@ -698,7 +698,7 @@ export default function Page({ plugin, api }) {
   return html`<div class="vk-page sd-page">
     <header class="vk-page-header">
       <div><h2>3D 单签署日报</h2>
-        <p class="vk-muted" style="margin:4px 0 0">选好车型和科室 → 一键生成（会先自动刷新 TDC 数据）→ 复制正文或生成邮件草稿</p></div>
+        <p class="vk-muted" style="margin:4px 0 0">选好车型和科室 → 一键生成（会先自动刷新数模审批数据）→ 复制正文或生成邮件草稿</p></div>
       <div class="vk-page-actions">
         ${toast && html`<span class="sd-toast" role="status">${toast}</span>`}
         <span class="vk-muted">数据时间：${dataTime}${state.data && state.data.coverage === "watchlist" ? "（仅关注清单）" : ""}</span>
@@ -731,7 +731,7 @@ export default function Page({ plugin, api }) {
       </div>`}
       <details class="sd-import">
         <summary>用本地导出的报表生成（自动和上次导入比，看每日进展）</summary>
-        <p class="vk-muted sd-import-hint">文件必须是 TDC「数模设计审核流程」原样导出的 .xlsx（47 列表头）。数据日期请自己确认——程序不会用导入时间、文件修改时间或「申请日期」推断。</p>
+        <p class="vk-muted sd-import-hint">文件必须是 TDC 或 iBOM「数模设计审核流程」报表原样导出的 .xlsx（47 列表头；iBOM 报表第一列是「序号」）。数据日期请自己确认——程序不会用导入时间、文件修改时间或「申请日期」推断。</p>
         <p class="vk-muted sd-import-hint">如果 .xlsx 提示受终端加密保护：用 Excel 打开它，「另存为」选「Unicode 文本(*.txt)」，再选这份 .txt 导入（不要手工改内容）。</p>
         ${state.excelProxy && html`<p class="vk-muted sd-import-hint">
           <label><input type="checkbox"
@@ -833,6 +833,8 @@ export default function Page({ plugin, api }) {
           （同一份数据、同样的条件，换一种导入方式或有没有对比，指纹都应当相同）`}
       </div>`}
       ${result.stale && result.mode !== "manual" && html`<div class="sd-notice is-stale">用的是旧数据（数据时间 ${formatTime(result.snapshotAt)}），不写快照，不显示日变化。</div>`}
+      ${result.sourceCounts && result.sourceCounts.ibom > 0 && html`<div class="sd-notice">
+        数据来源：TDC ${result.sourceCounts.tdc} 张单，iBOM ${result.sourceCounts.ibom} 张单（iBOM 单的应签/已签/未签按角色列人次计算，与 TDC 口径一致）</div>`}
       ${result.notices.map((n) => html`<div key=${n.kind} class=${`sd-notice${n.blocking ? " is-blocking" : ""}`}>${n.text}</div>`)}
       ${gateText && html`<div class=${`sd-notice${gateBlocked ? " is-blocking" : ""}`}
         role=${gateBlocked ? "alert" : "status"}>${gateText}</div>`}

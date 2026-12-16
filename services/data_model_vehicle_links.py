@@ -88,7 +88,6 @@ def resolve_links(
         if serial:
             by_serial.setdefault(serial, []).append(row)
 
-    claimed: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
     result: list[dict[str, Any]] = []
     for serial in serials:
         matched = by_serial.get(serial) or []
@@ -120,7 +119,10 @@ def resolve_links(
         if not isinstance(dimensions, Mapping):
             dimensions = {}
         project_model = str(dimensions.get("stage") or "").strip()
-        if attribution.classify_source(project_model) != attribution.ARCHITECTURE_PART:
+        if any(
+            attribution.classify_source((candidate.get("dimensions") or {}).get("stage"))
+            != attribution.ARCHITECTURE_PART for candidate in matched
+        ):
             result.append(
                 {
                     "serial": serial,
@@ -140,7 +142,6 @@ def resolve_links(
                 "instance": _row_instance(row, definition),
             }
         )
-        claimed.setdefault(str(serial), []).append((_row_instance(row, definition), row))
     return result
 
 
@@ -158,7 +159,7 @@ def linked_instances(
     for item in resolved:
         if item["status"] != LINK_MATCHED:
             continue
-        instances.setdefault("", set()).add(str(item["instance"]))
+        instances.setdefault("", set()).add(instance_key(item["instance"], item["serial"]))
     return instances
 
 
@@ -178,7 +179,7 @@ def relabel_linked_rows(
         dimensions = row.get("dimensions")
         if not isinstance(dimensions, dict):
             continue
-        instance = _row_instance(row, definition)
+        instance = instance_key(_row_instance(row, definition), _row_serial(row, definition))
         if not instance or instance not in matched_instances:
             continue
         if attribution.classify_source(str(dimensions.get("stage") or "").strip()) != (
@@ -195,6 +196,8 @@ def summarize(
     links_by_vehicle: Mapping[str, Sequence[str]],
     definition: Mapping[str, Any] | None = None,
     instance_of=None,
+    *,
+    resolved_by_vehicle: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """方案 B 的汇总：车型合计 = 项目件 + 已确认关联的架构件。
 
@@ -205,11 +208,20 @@ def summarize(
     instance_of = instance_of or (lambda row: _row_instance(row, definition))
     instances: dict[str, dict[str, Any]] = {}
     rows_by_instance: dict[str, int] = {}
+    available_pairs = set()
+    project_serials: set[str] = set()
+    missing_serial_count = 0
     for index, row in enumerate(rows):
         dimensions = row.get("dimensions")
         if not isinstance(dimensions, Mapping):
             dimensions = {}
-        instance = str(instance_of(row) or "").strip() or f"row:{index}"
+        serial = _row_serial(row, definition)
+        real_instance = str(instance_of(row) or "").strip()
+        instance = instance_key(real_instance, serial) or f"row:{index}"
+        available_pairs.add((serial, _row_instance(row, definition)))
+        if attribution.classify_source(dimensions.get("stage")) == attribution.PROJECT_PART and serial:
+            project_serials.add(serial)
+        missing_serial_count += not bool(serial)
         rows_by_instance[instance] = rows_by_instance.get(instance, 0) + 1
         if instance not in instances:
             instances[instance] = {
@@ -237,13 +249,17 @@ def summarize(
 
     vehicles: list[dict[str, Any]] = []
     all_linked: set[str] = set()
+    linked_serials: set[str] = set()
     # 车型视图覆盖"有项目件"与"有声明"的并集：只声明不存在的车型也要能报出来。
     for vehicle in sorted(set(project_by_vehicle) | set(links_by_vehicle)):
         declared = links_by_vehicle.get(vehicle, ())
-        resolved = resolve_links(list(declared), rows, definition)
-        matched = [item for item in resolved if item["status"] == LINK_MATCHED]
-        linked_ids = {item["instance"] for item in matched}
+        resolved = (resolve_links(list(declared), rows, definition) if resolved_by_vehicle is None
+                    else list(resolved_by_vehicle.get(vehicle, ())))
+        matched = [item for item in resolved if item["status"] == LINK_MATCHED
+                   and (item["serial"], item["instance"]) in available_pairs]
+        linked_ids = {instance_key(item["instance"], item["serial"]) for item in matched}
         all_linked |= linked_ids
+        linked_serials.update(item["serial"] for item in matched if item["serial"])
         linked_completed = linked_active = linked_discarded = 0
         for instance in linked_ids:
             status = instances.get(instance, {}).get("status", "")
@@ -299,12 +315,21 @@ def summarize(
         "countUnit": "instance",
         "vehicles": vehicles,
         "linkedInstanceCount": len(all_linked),
+        "combinedInstanceCount": len(all_linked | {
+            key for key, item in instances.items() if attribution.classify_source(item["projectModel"]) == attribution.PROJECT_PART
+        }),
+        "linkedDistinctSerialCount": len(linked_serials),
+        "combinedDistinctSerialCount": len(linked_serials | project_serials),
+        "missingSerialCount": missing_serial_count,
         "note": (
             "车型合计 = 项目件 + 已确认关联的架构件（人工声明），按实例号计数。"
-            "同一架构单若被多个车型声明，各车型视图分别计入；跨车型合计按单号去重"
-            "（linkedInstanceCount）。"
+            "同一架构单若被多个车型声明，各车型视图分别计入；跨车型实例数和流水单号数分别去重。"
         ),
     }
+
+
+def instance_key(instance: str, serial: str) -> str:
+    return instance or (f"serial:{serial}" if serial else "")
 
 
 def _row_serial(

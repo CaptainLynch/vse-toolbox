@@ -37,6 +37,7 @@ from services.deliverable_form_analysis import build_form_snapshot
 from services.aras_auth import ArasAuthError
 from services.aras_crawler import ArasAuthenticationError, ArasCrawlerError
 from services.tdc_auth import TDCAuthError
+from services.ibom_auth import IBOMAuthError
 from services.tdc_crawler import TDCCrawlerError
 from services.windows_http import WinHTTPError, WinHTTPTimeoutError
 
@@ -76,7 +77,8 @@ def _error_type(exc: BaseException) -> str:
         return "job_not_ready"
     if isinstance(exc, CredentialProviderError):
         return "credential_unavailable"
-    if isinstance(exc, (ArasAuthError, TDCAuthError)):
+    if isinstance(exc, (ArasAuthError, TDCAuthError, IBOMAuthError)):
+        # IBOMAuthError 只在数模已退出 TDC 且统一身份认证拒绝密码时才会抛到这里。
         return "credential_invalid"
     if isinstance(exc, ArasAuthenticationError):
         return "authentication_error"
@@ -304,6 +306,7 @@ _FORM_PROJECTION_ERROR_MESSAGES = {
     "official_workbook_truncated": "official workbook preview was truncated before form projection",
     "official_workbook_contract_invalid": "official workbook did not match the form contract",
     "api_result_truncated": "fallback API result reached its record limit before form projection",
+    "dual_source_incomplete": "iBOM side of the TDC + iBOM data model sync was incomplete; snapshot not published",
     "form_projection_failed": "form snapshot projection failed",
 }
 
@@ -839,6 +842,9 @@ def create_production_archive_runner(
     from core.archive_store import ArchiveStore
     from core.domain_identity import DPAPICredentialProvider, WindowsDPAPICredentialVault
     from core.runtime_paths import app_root
+    from pathlib import Path
+
+    from services.ibom_manual_feed import feed_dir_for
     from services.scheduled_archive_connectors import (
         create_production_archive_registry,
     )
@@ -854,5 +860,9 @@ def create_production_archive_runner(
         DPAPICredentialProvider(
             WindowsDPAPICredentialVault(app_root() / "data" / "domain-credential.dpapi")
         ),
-        create_production_archive_registry(archive),
+        create_production_archive_registry(
+            archive,
+            # 与自动归档插件的 iBOM 手工导入接口同一目录（数据库所在目录）。
+            manual_feed_dir=feed_dir_for(Path(db.db_path).parent),
+        ),
     )

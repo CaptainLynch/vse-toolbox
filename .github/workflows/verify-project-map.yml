@@ -46,7 +46,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install map test runner
-        run: python -m pip install --disable-pip-version-check pytest
+        run: python -m pip install --disable-pip-version-check pytest Flask requests
 
       - name: Verify generated map is current
         run: python tools/generate_project_map.py --check

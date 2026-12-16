@@ -19,6 +19,7 @@ from core.db_common import (  # noqa: F401
     Sequence,
     sqlite3,
 )
+from core.form_snapshot_rows import decode_form_snapshot_row
 
 
 class FormSnapshotRepo:
@@ -184,36 +185,7 @@ class FormSnapshotRepo:
 
     @staticmethod
     def _decode_form_snapshot_row(row: sqlite3.Row) -> dict[str, Any]:
-        result = dict(row)
-        for target, source in (
-            ("values", "values_json"),
-            ("dimensions", "dimensions_json"),
-            ("cost", "cost_json"),
-        ):
-            parsed = _json_loads_or_none(result.pop(source, ""))
-            result[target] = parsed if parsed is not None else (
-                [] if target == "values" else {}
-            )
-        result["isCompleted"] = bool(result.pop("is_completed", 0))
-        result["rowKey"] = result.pop("row_key", "")
-        result["rowNumber"] = result.pop("row_number", 0)
-        result["sheetName"] = result.pop("sheet_name", "")
-        result["submittedDate"] = result.pop("submitted_date", None)
-        result["plannedDate"] = result.pop("planned_date", None)
-        result["overdueState"] = result.pop("overdue_state", "unknown")
-        # 逐行官方列取得状态；'' 表示未知（旧快照/未标注），读取侧不得据此
-        # 标注「本次未取得官方列」——只有 schema.officialColumns 存在时前端才
-        # 结合 ambiguous/unmatched/unavailable 展示。
-        result["officialJoin"] = str(result.pop("official_join", "") or "")
-        result.pop("id", None)
-        result.pop("snapshot_id", None)
-        result.pop("search_text", None)
-        result.pop("status_key", None)
-        result.pop("department_key", None)
-        result.pop("section_key", None)
-        result.pop("model_key", None)
-        result.pop("stage_key", None)
-        return result
+        return decode_form_snapshot_row(row)
 
     def get_latest_deliverable_form_snapshot(
         self,
